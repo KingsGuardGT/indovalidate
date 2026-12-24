@@ -1,0 +1,280 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "IndoValidate API",
+    "version": "1.0.0",
+    "description": "Indonesian phone, bank, postal, NIK-structure, address, IDR terbilang and subtitle-QA validation for checkout, KYC-form and invoicing flows. Format checks only; no identity/account existence verification. Inputs are not stored.",
+    "contact": {
+      "name": "Crimson Rose"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://indovalidate.example.workers.dev",
+      "description": "Replace with deployed URL"
+    }
+  ],
+  "paths": {
+    "/v1/phone": {
+      "get": {
+        "summary": "Normalize Indonesian phone, operator by prefix, WhatsApp link",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        },
+        "parameters": [
+          {
+            "name": "number",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "08xx / 628xx / +628xx"
+          }
+        ]
+      }
+    },
+    "/v1/bank": {
+      "get": {
+        "summary": "Validate bank account format by bank code",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        },
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "3-digit bank code, e.g. 014 BCA"
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Account number"
+          }
+        ]
+      }
+    },
+    "/v1/banks": {
+      "get": {
+        "summary": "List Indonesian bank codes",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/postal": {
+      "get": {
+        "summary": "Validate postal code format + coarse region",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        },
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "5-digit kode pos"
+          }
+        ]
+      }
+    },
+    "/v1/nik": {
+      "post": {
+        "summary": "NIK structural validation (format only)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "nik": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "nik"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/terbilang": {
+      "get": {
+        "summary": "Number to Indonesian words (terbilang)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        },
+        "parameters": [
+          {
+            "name": "n",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Integer"
+          }
+        ]
+      }
+    },
+    "/v1/idr": {
+      "get": {
+        "summary": "Format IDR amount + terbilang",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        },
+        "parameters": [
+          {
+            "name": "amount",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Amount in rupiah"
+          }
+        ]
+      }
+    },
+    "/v1/address": {
+      "get": {
+        "summary": "Parse Indonesian address components RT/RW/kelurahan/kecamatan/postal",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Free-text address"
+          }
+        ]
+      }
+    },
+    "/v1/business-days": {
+      "get": {
+        "summary": "Add business days skipping weekends + optional holidays",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        },
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "YYYY-MM-DD"
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Integer, may be negative"
+          }
+        ]
+      }
+    },
+    "/v1/subtitle-qa": {
+      "post": {
+        "summary": "SRT subtitle QA: reading speed, overlap, length",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "srt": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "srt"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
