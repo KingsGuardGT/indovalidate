@@ -2,22 +2,54 @@
   "openapi": "3.1.0",
   "info": {
     "title": "IndoValidate API",
-    "version": "1.0.0",
-    "description": "Indonesian phone, bank, postal, NIK-structure, address, IDR terbilang and subtitle-QA validation for checkout, KYC-form and invoicing flows. Format checks only; no identity/account existence verification. Inputs are not stored.",
+    "version": "2.0.0",
+    "description": "Indonesian checkout, payment, address, invoice, shipping and subtitle validation in one API: one-call checkout gate, 100-item batch, WhatsApp templates, e-wallet/bank/NPWP/BPJS/plate format checks, IDR terbilang + currency parsing, PPN invoice calc, volumetric weight, 2026 SKB holidays, SRT QA + auto-fix, slang register check. Format checks only; no identity/account existence verification. Inputs processed in memory, never stored or logged.",
     "contact": {
-      "name": "Crimson Rose"
+      "name": "KingsGuardGT",
+      "url": "https://github.com/KingsGuardGT/indovalidate"
     }
   },
   "servers": [
     {
-      "url": "https://indovalidate.example.workers.dev",
-      "description": "Replace with deployed URL"
+      "url": "https://indovalidate.kingsguardgt.workers.dev",
+      "description": "Production (Cloudflare Workers)"
     }
   ],
   "paths": {
-    "/v1/phone": {
-      "get": {
-        "summary": "Normalize Indonesian phone, operator by prefix, WhatsApp link",
+    "/v1/checkout": {
+      "post": {
+        "summary": "One-call checkout gate: phone+postal+address+bank+e-wallet, ready/score/issues",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "phone": {
+                    "type": "string"
+                  },
+                  "postal_code": {
+                    "type": "string"
+                  },
+                  "address": {
+                    "type": "string"
+                  },
+                  "bank_code": {
+                    "type": "string"
+                  },
+                  "account": {
+                    "type": "string"
+                  },
+                  "ewallet_provider": {
+                    "type": "string"
+                  }
+                },
+                "required": []
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "OK"
@@ -25,7 +57,43 @@
           "400": {
             "description": "Invalid input"
           }
+        }
+      }
+    },
+    "/v1/batch": {
+      "post": {
+        "summary": "Batch validate up to 100 mixed items (phone/bank/postal/nik/npwp/bpjs/plate/ewallet/currency/address/barcode)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "items": {
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "items"
+                ]
+              }
+            }
+          }
         },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/phone": {
+      "get": {
+        "summary": "Normalize Indonesian phone, operator by prefix, WhatsApp link",
         "parameters": [
           {
             "name": "number",
@@ -34,14 +102,9 @@
             "schema": {
               "type": "string"
             },
-            "description": "08xx / 628xx / +628xx"
+            "description": "08xx/628xx/+628xx"
           }
-        ]
-      }
-    },
-    "/v1/bank": {
-      "get": {
-        "summary": "Validate bank account format by bank code",
+        ],
         "responses": {
           "200": {
             "description": "OK"
@@ -49,7 +112,81 @@
           "400": {
             "description": "Invalid input"
           }
-        },
+        }
+      }
+    },
+    "/v1/whatsapp": {
+      "get": {
+        "summary": "WhatsApp deep link + message templates (order_confirm/payment_reminder/shipping_update/cod_confirm/appointment)",
+        "parameters": [
+          {
+            "name": "number",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "mobile"
+          },
+          {
+            "name": "template",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "template name"
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "custom message"
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": ""
+          },
+          {
+            "name": "order_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": ""
+          },
+          {
+            "name": "total",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": ""
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/bank": {
+      "get": {
+        "summary": "Validate bank account format by 3-digit bank code (70+ banks)",
         "parameters": [
           {
             "name": "code",
@@ -58,7 +195,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "3-digit bank code, e.g. 014 BCA"
+            "description": "014=BCA"
           },
           {
             "name": "account",
@@ -67,14 +204,70 @@
             "schema": {
               "type": "string"
             },
-            "description": "Account number"
+            "description": ""
           }
-        ]
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
       }
     },
     "/v1/banks": {
       "get": {
         "summary": "List Indonesian bank codes",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/ewallet": {
+      "get": {
+        "summary": "E-wallet number format check (DANA/OVO/GoPay/ShopeePay/LinkAja)",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "dana"
+          },
+          {
+            "name": "number",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "mobile"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/ewallets": {
+      "get": {
+        "summary": "List e-wallet providers",
+        "parameters": [],
         "responses": {
           "200": {
             "description": "OK"
@@ -87,15 +280,7 @@
     },
     "/v1/postal": {
       "get": {
-        "summary": "Validate postal code format + coarse region",
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "400": {
-            "description": "Invalid input"
-          }
-        },
+        "summary": "Postal code format + coarse region",
         "parameters": [
           {
             "name": "code",
@@ -104,14 +289,9 @@
             "schema": {
               "type": "string"
             },
-            "description": "5-digit kode pos"
+            "description": "5 digits"
           }
-        ]
-      }
-    },
-    "/v1/nik": {
-      "post": {
-        "summary": "NIK structural validation (format only)",
+        ],
         "responses": {
           "200": {
             "description": "OK"
@@ -119,7 +299,60 @@
           "400": {
             "description": "Invalid input"
           }
-        },
+        }
+      }
+    },
+    "/v1/address": {
+      "get": {
+        "summary": "Parse address RT/RW/kelurahan/kecamatan/kota/provinsi/postal",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "free text"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/address-normalize": {
+      "get": {
+        "summary": "Normalize address + completeness score + deliverability hint",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "free text"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/nik": {
+      "post": {
+        "summary": "NIK structural validation (format only, nothing stored)",
         "requestBody": {
           "required": true,
           "content": {
@@ -137,12 +370,7 @@
               }
             }
           }
-        }
-      }
-    },
-    "/v1/terbilang": {
-      "get": {
-        "summary": "Number to Indonesian words (terbilang)",
+        },
         "responses": {
           "200": {
             "description": "OK"
@@ -150,7 +378,98 @@
           "400": {
             "description": "Invalid input"
           }
+        }
+      }
+    },
+    "/v1/npwp": {
+      "post": {
+        "summary": "NPWP format: legacy 15-digit or NIK-based 16-digit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "npwp": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "npwp"
+                ]
+              }
+            }
+          }
         },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/bpjs": {
+      "post": {
+        "summary": "BPJS card number format (13 digits, masked echo, format only)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "number": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "number"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/plate": {
+      "get": {
+        "summary": "License plate format + registration region",
+        "parameters": [
+          {
+            "name": "plate",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "B 1234 ABC"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/terbilang": {
+      "get": {
+        "summary": "Number to Indonesian words",
         "parameters": [
           {
             "name": "n",
@@ -159,14 +478,9 @@
             "schema": {
               "type": "string"
             },
-            "description": "Integer"
+            "description": "integer"
           }
-        ]
-      }
-    },
-    "/v1/idr": {
-      "get": {
-        "summary": "Format IDR amount + terbilang",
+        ],
         "responses": {
           "200": {
             "description": "OK"
@@ -174,7 +488,12 @@
           "400": {
             "description": "Invalid input"
           }
-        },
+        }
+      }
+    },
+    "/v1/idr": {
+      "get": {
+        "summary": "Format IDR + terbilang",
         "parameters": [
           {
             "name": "amount",
@@ -183,14 +502,9 @@
             "schema": {
               "type": "string"
             },
-            "description": "Amount in rupiah"
+            "description": ""
           }
-        ]
-      }
-    },
-    "/v1/address": {
-      "get": {
-        "summary": "Parse Indonesian address components RT/RW/kelurahan/kecamatan/postal",
+        ],
         "responses": {
           "200": {
             "description": "OK"
@@ -198,7 +512,12 @@
           "400": {
             "description": "Invalid input"
           }
-        },
+        }
+      }
+    },
+    "/v1/currency-parse": {
+      "get": {
+        "summary": "Parse Indonesian money text: Rp1,5jt / 150rb / Rp 1.500.000",
         "parameters": [
           {
             "name": "q",
@@ -207,14 +526,9 @@
             "schema": {
               "type": "string"
             },
-            "description": "Free-text address"
+            "description": ""
           }
-        ]
-      }
-    },
-    "/v1/business-days": {
-      "get": {
-        "summary": "Add business days skipping weekends + optional holidays",
+        ],
         "responses": {
           "200": {
             "description": "OK"
@@ -222,7 +536,95 @@
           "400": {
             "description": "Invalid input"
           }
+        }
+      }
+    },
+    "/v1/invoice": {
+      "post": {
+        "summary": "Invoice calc: items, discount, PPN, total, terbilang",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "items": {
+                    "type": "array"
+                  },
+                  "discount": {
+                    "type": "number"
+                  },
+                  "ppn_rate": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "items"
+                ]
+              }
+            }
+          }
         },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/shipping-weight": {
+      "post": {
+        "summary": "Volumetric vs actual chargeable weight",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "weight_kg": {
+                    "type": "number"
+                  },
+                  "length_cm": {
+                    "type": "number"
+                  },
+                  "width_cm": {
+                    "type": "number"
+                  },
+                  "height_cm": {
+                    "type": "number"
+                  },
+                  "divisor": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "weight_kg",
+                  "length_cm",
+                  "width_cm",
+                  "height_cm"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/business-days": {
+      "get": {
+        "summary": "Add business days; use_indonesia_holidays=1 skips 2026 SKB holidays",
         "parameters": [
           {
             "name": "date",
@@ -240,14 +642,18 @@
             "schema": {
               "type": "string"
             },
-            "description": "Integer, may be negative"
+            "description": ""
+          },
+          {
+            "name": "use_indonesia_holidays",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "1"
           }
-        ]
-      }
-    },
-    "/v1/subtitle-qa": {
-      "post": {
-        "summary": "SRT subtitle QA: reading speed, overlap, length",
+        ],
         "responses": {
           "200": {
             "description": "OK"
@@ -255,7 +661,36 @@
           "400": {
             "description": "Invalid input"
           }
-        },
+        }
+      }
+    },
+    "/v1/holidays": {
+      "get": {
+        "summary": "Indonesia 2026 national holidays + collective leave (SKB 3 Menteri)",
+        "parameters": [
+          {
+            "name": "year",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "2026"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/subtitle-qa": {
+      "post": {
+        "summary": "SRT QA: CPS, overlap, duration, length",
         "requestBody": {
           "required": true,
           "content": {
@@ -272,6 +707,164 @@
                 ]
               }
             }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/subtitle-fix": {
+      "post": {
+        "summary": "SRT auto-fix: extend timings into gaps, wrap lines, report remaining",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "srt": {
+                    "type": "string"
+                  },
+                  "max_cps": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "srt"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/slang-check": {
+      "post": {
+        "summary": "Indonesian netizen slang/register check for subtitles & copy",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/barcode": {
+      "get": {
+        "summary": "EAN-8/UPC-A/EAN-13/GTIN-14 check digit; generate=1 appends check digit",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": ""
+          },
+          {
+            "name": "generate",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "1"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/slug": {
+      "get": {
+        "summary": "Slugify + SKU suggestion",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": ""
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/automations": {
+      "get": {
+        "summary": "Ready automation recipes (n8n/Make/Zapier)",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Health + version",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
           }
         }
       }

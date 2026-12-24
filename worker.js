@@ -1,3 +1,4 @@
+// IndoValidate API v2.0.0 by KingsGuardGT — single-file Cloudflare Worker bundle. Inputs never stored/logged.
 // IndoValidate core — pure functions, zero dependencies, no storage, no logging of inputs.
 
 const OPERATORS = [
@@ -257,10 +258,10 @@ function parseAddress(input) {
     original: s,
     rt: rtRw ? rtRw[1].padStart(3, "0") : null,
     rw: rtRw ? rtRw[2].padStart(3, "0") : null,
-    kelurahan_desa: grab(/(?:Kelurahan|Kel\.|Desa)\s+([^,]+)/i),
-    kecamatan: grab(/(?:Kecamatan|Kec\.)\s+([^,]+)/i),
-    kota_kabupaten: grab(/((?:Kota|Kabupaten|Kab\.)\s+[^,]+)/i),
-    provinsi: grab(/(?:Provinsi|Prov\.)\s+([^,]+)/i),
+    kelurahan_desa: grab(/(?:Kelurahan|Kel\.|Desa)\s+([^,]+?)(?=\s+(?:Kecamatan|Kec\.|Kota|Kabupaten|Kab\.|Provinsi|Prov\.)\b|,|\s+\d{5}\b|$)/i),
+    kecamatan: grab(/(?:Kecamatan|Kec\.)\s+([^,]+?)(?=\s+(?:Kota|Kabupaten|Kab\.|Provinsi|Prov\.)\b|,|\s+\d{5}\b|$)/i),
+    kota_kabupaten: grab(/((?:Kota|Kabupaten|Kab\.)\s+[^,]+?)(?=\s+(?:Provinsi|Prov\.)\b|,|\s+\d{5}\b|$)/i),
+    provinsi: grab(/(?:Provinsi|Prov\.)\s+([^,]+?)(?=,|\s+\d{5}\b|$)/i),
     postal_code: postal,
     postal: postal ? validatePostal(postal) : null,
     completeness: {
@@ -313,7 +314,338 @@ function subtitleQa(srt) {
   return { valid: cues.length > 0, cue_count: cues.length, issue_count: issues.length, issues, cues };
 }
 
+// ---------- v2.0 additions ----------
+function whatsappLink(number, message, template, vars = {}) {
+  const p = normalizePhone(number);
+  if (!p.valid || p.type !== "mobile") return { valid: false, error: "mobile_number_required", phone: p };
+  const T = {
+    order_confirm: "Halo {name}, pesanan {order_id} senilai {total} sudah kami terima. Terima kasih!",
+    payment_reminder: "Halo {name}, pengingat pembayaran {order_id} senilai {total}. Mohon konfirmasi setelah transfer ya.",
+    shipping_update: "Halo {name}, pesanan {order_id} sudah dikirim. Nomor resi: {tracking}.",
+    appointment: "Halo {name}, pengingat jadwal {date} pukul {time}. Sampai jumpa!",
+    cod_confirm: "Halo {name}, konfirmasi pesanan COD {order_id} senilai {total} ke alamat {address}. Balas YA untuk lanjut.",
+  };
+  let text = message || null, used = null;
+  if (!text && template) {
+    if (!T[template]) return { valid: false, error: "unknown_template", templates: Object.keys(T) };
+    used = template;
+    text = T[template].replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? `{${k}}`);
+  }
+  const base = `https://wa.me/${p.international}`;
+  return { valid: true, phone: p, template: used, message: text,
+    whatsapp_link: text ? `${base}?text=${encodeURIComponent(text)}` : base,
+    tel_link: `tel:${p.e164}`, sms_link: `sms:${p.e164}${text ? `?body=${encodeURIComponent(text)}` : ""}`,
+    templates_available: Object.keys(T) };
+}
 
+const EWALLETS = {
+  dana: "DANA", ovo: "OVO", gopay: "GoPay", shopeepay: "ShopeePay",
+  linkaja: "LinkAja", isaku: "i.saku", sakuku: "Sakuku", jenius: "Jenius (bank, code 213)",
+};
+function validateEwallet(provider, number) {
+  const key = String(provider ?? "").toLowerCase().replace(/[\s_-]/g, "");
+  if (!EWALLETS[key]) return { valid: false, error: "unknown_provider", providers: Object.keys(EWALLETS) };
+  const p = normalizePhone(number);
+  if (!p.valid || p.type !== "mobile")
+    return { valid: false, error: "ewallet_requires_indonesian_mobile", provider: EWALLETS[key], phone: p };
+  return { valid: true, provider: EWALLETS[key], provider_key: key,
+    account_number: p.local, e164: p.e164, operator_by_prefix: p.operator_by_prefix,
+    whatsapp_link: p.whatsapp_link,
+    note: "Format check only: a mobile number alone cannot prove which e-wallet is registered; does not verify account existence or owner name." };
+}
+function listEwallets() { return Object.entries(EWALLETS).map(([key, name]) => ({ key, name })); }
+
+function validateNpwp(input) {
+  const d = String(input ?? "").replace(/\D/g, "");
+  if (d.length === 15) {
+    const formatted = `${d.slice(0,2)}.${d.slice(2,5)}.${d.slice(5,8)}.${d[8]}-${d.slice(9,12)}.${d.slice(12,15)}`;
+    return { valid: true, format: "legacy_15_digit", npwp: d, formatted,
+      note: "Structural format only; does not verify registration or owner. New NPWP uses 16-digit NIK-based format." };
+  }
+  if (d.length === 16) {
+    const nik = validateNik(d);
+    return { valid: nik.valid, format: "nik_based_16_digit", npwp: d,
+      nik_structure: nik.valid ? { province_code: nik.province_code } : null,
+      note: "16-digit NPWP follows NIK structure for individuals. Format only, no registry lookup, nothing stored." };
+  }
+  return { valid: false, error: "npwp_must_be_15_or_16_digits", digits: d.length };
+}
+
+function validateBpjs(input) {
+  const d = String(input ?? "").replace(/\D/g, "");
+  if (d.length !== 13) return { valid: false, error: "bpjs_card_number_must_be_13_digits", digits: d.length };
+  return { valid: true, format: "13_digit", masked: d.slice(0,4) + "*****" + d.slice(-4),
+    note: "Format check only. Does NOT verify BPJS membership, status, or owner. Input is not stored." };
+}
+
+const PLATES = { A:"Banten (Serang/Cilegon/Tangerang regency area)", B:"DKI Jakarta, Depok, Tangerang kota, Bekasi", D:"Bandung / Cimahi", E:"Cirebon / Indramayu / Majalengka / Kuningan", F:"Bogor / Sukabumi / Cianjur", G:"Pekalongan / Tegal / Brebes", H:"Semarang / Salatiga / Kendal / Demak", K:"Pati / Kudus / Jepara / Rembang / Blora", R:"Banyumas / Purwokerto / Cilacap / Purbalingga", T:"Karawang / Purwakarta / Subang", Z:"Garut / Tasikmalaya / Sumedang / Ciamis",
+ AA:"Magelang / Purworejo / Kebumen / Wonosobo", AB:"DI Yogyakarta", AD:"Surakarta (Solo) / Klaten / Boyolali / Sukoharjo", AE:"Madiun / Ngawi / Ponorogo / Pacitan", AG:"Kediri / Blitar / Tulungagung / Trenggalek", L:"Surabaya", M:"Madura", N:"Malang / Pasuruan / Probolinggo / Lumajang", P:"Jember / Banyuwangi / Situbondo / Bondowoso", S:"Bojonegoro / Tuban / Lamongan / Mojokerto / Jombang", W:"Sidoarjo / Gresik",
+ BA:"Sumatera Barat (Padang)", BB:"Tapanuli / Sibolga", BD:"Bengkulu", BE:"Lampung", BG:"Sumatera Selatan (Palembang)", BH:"Jambi", BK:"Sumatera Utara (Medan)", BL:"Aceh", BM:"Riau (Pekanbaru)", BN:"Bangka Belitung", BP:"Kepulauan Riau (Batam/Tanjungpinang)",
+ DA:"Kalimantan Selatan (Banjarmasin)", KB:"Kalimantan Barat (Pontianak)", KH:"Kalimantan Tengah (Palangka Raya)", KT:"Kalimantan Timur (Samarinda/Balikpapan)", KU:"Kalimantan Utara",
+ DB:"Sulawesi Utara (Manado)", DC:"Sulawesi Barat (Mamuju)", DD:"Sulawesi Selatan (Makassar)", DL:"Sangihe/Talaud", DM:"Gorontalo", DN:"Sulawesi Tengah (Palu)", DT:"Sulawesi Tenggara (Kendari)",
+ DK:"Bali", DR:"Lombok (NTB)", EA:"Sumbawa (NTB)", DH:"Kupang / NTT barat", EB:"Flores (NTT)", ED:"Sumba (NTT)",
+ DE:"Maluku (Ambon)", DG:"Maluku Utara (Ternate)", PA:"Papua (Jayapura)", PB:"Papua Barat (Manokwari/Sorong)" };
+function validatePlate(input) {
+  const raw = String(input ?? "").toUpperCase().replace(/[\s-]/g, "");
+  const m = raw.match(/^([A-Z]{1,2})(\d{1,4})([A-Z]{0,3})$/);
+  if (!m) return { valid: false, error: "plate_format_area_number_suffix", example: "B 1234 ABC" };
+  const [, area, num, suffix] = m;
+  return { valid: true, plate: `${area} ${num}${suffix ? " " + suffix : ""}`, compact: raw,
+    area_code: area, region: PLATES[area] ?? "Unknown area code", region_known: !!PLATES[area],
+    number: num, suffix: suffix || null,
+    note: "Area code indicates registration region, not current location or owner. Format/region only." };
+}
+
+function parseCurrency(input) {
+  let s = String(input ?? "").trim().toLowerCase().replace(/^rp\.?\s*/, "").replace(/\s+/g, "");
+  if (!s) return { valid: false, error: "empty" };
+  const mult = [["miliar",1e9],["milyar",1e9],["juta",1e6],["ribu",1e3],["jt",1e6],["rb",1e3],["k",1e3],["m",1e9]];
+  let factor = 1, suffix = null;
+  for (const [suf, f] of mult) if (s.endsWith(suf)) { factor = f; suffix = suf; s = s.slice(0, -suf.length); break; }
+  // Indonesian: dot = thousands, comma = decimal
+  let num;
+  if (factor > 1) num = Number(s.replace(/\./g, "").replace(",", "."));
+  else if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(s)) num = Number(s.replace(/\./g, "").replace(",", "."));
+  else num = Number(s.replace(",", "."));
+  if (!Number.isFinite(num)) return { valid: false, error: "unparseable_amount", input };
+  const amount = Math.round(num * factor);
+  return { valid: true, input, amount, suffix, ...formatIdr(amount) };
+}
+
+const HOLIDAYS_2026 = [
+ ["2026-01-01","Tahun Baru Masehi","national"],["2026-01-16","Isra Mikraj Nabi Muhammad SAW","national"],
+ ["2026-02-16","Cuti Bersama Tahun Baru Imlek","collective_leave"],["2026-02-17","Tahun Baru Imlek 2577 Kongzili","national"],
+ ["2026-03-18","Cuti Bersama Hari Suci Nyepi","collective_leave"],["2026-03-19","Hari Suci Nyepi (Tahun Baru Saka 1948)","national"],
+ ["2026-03-20","Cuti Bersama Idulfitri 1447 H","collective_leave"],["2026-03-21","Idulfitri 1447 H","national"],
+ ["2026-03-22","Idulfitri 1447 H (hari kedua)","national"],["2026-03-23","Cuti Bersama Idulfitri","collective_leave"],
+ ["2026-03-24","Cuti Bersama Idulfitri","collective_leave"],["2026-04-03","Wafat Yesus Kristus (Jumat Agung)","national"],
+ ["2026-04-05","Kebangkitan Yesus Kristus (Paskah)","national"],["2026-05-01","Hari Buruh Internasional","national"],
+ ["2026-05-14","Kenaikan Yesus Kristus","national"],["2026-05-15","Cuti Bersama Kenaikan Yesus Kristus","collective_leave"],
+ ["2026-05-27","Iduladha 1447 H","national"],["2026-05-28","Cuti Bersama Iduladha","collective_leave"],
+ ["2026-05-31","Hari Raya Waisak","national"],["2026-06-01","Hari Lahir Pancasila","national"],
+ ["2026-06-16","1 Muharam Tahun Baru Islam 1448 H","national"],["2026-08-17","Proklamasi Kemerdekaan RI","national"],
+ ["2026-08-25","Maulid Nabi Muhammad SAW","national"],["2026-12-24","Cuti Bersama Kelahiran Yesus Kristus","collective_leave"],
+ ["2026-12-25","Kelahiran Yesus Kristus (Natal)","national"]];
+function indonesiaHolidays(year) {
+  const y = Number(year || 2026);
+  if (y !== 2026) return { valid: false, error: "only_2026_available", available_years: [2026],
+    note: "Movable/religious dates follow the yearly SKB 3 Menteri decree; other years are not guessed." };
+  return { valid: true, year: 2026, source: "SKB 3 Menteri No. 1497/2025, No. 2/2025, No. 5/2025 (17 national + 8 collective leave)",
+    count: HOLIDAYS_2026.length,
+    holidays: HOLIDAYS_2026.map(([date, name, type]) => ({ date, name, type })),
+    note: "Islamic dates subject to government isbat determination." };
+}
+
+function normalizeAddress(input) {
+  const p = parseAddress(input);
+  if (!p.valid) return p;
+  let s = String(input).trim().replace(/\s+/g, " ");
+  const expansions = [[/\bJl\.?(?=\s)/gi,"Jalan"],[/\bJln\.?(?=\s)/gi,"Jalan"],[/\bGg\.?(?=\s)/gi,"Gang"],
+    [/\bKel\.?(?=\s)/gi,"Kelurahan"],[/\bKec\.?(?=\s)/gi,"Kecamatan"],[/\bKab\.?(?=\s)/gi,"Kabupaten"],
+    [/\bProv\.?(?=\s)/gi,"Provinsi"],[/\bNo\.?(?=\s*\d)/gi,"Nomor"]];
+  for (const [re, rep] of expansions) s = s.replace(re, rep);
+  const fields = ["rt","rw","kelurahan_desa","kecamatan","kota_kabupaten","provinsi","postal_code"];
+  const present = fields.filter(f => p[f]);
+  const score = Math.round(present.length / fields.length * 100);
+  const missing = fields.filter(f => !p[f]);
+  return { ...p, normalized: s, completeness_score: score, missing_fields: missing,
+    deliverability_hint: score >= 70 ? "good" : score >= 40 ? "risky_missing_fields" : "poor_likely_failed_delivery",
+    region_approx: p.postal?.region_approx ?? null,
+    note: "Normalization + completeness scoring only; no geocoding or existence check. Coarse region from postal prefix." };
+}
+
+function subtitleFix(srt, opts = {}) {
+  const maxCps = Number(opts.max_cps || 20), maxLine = Number(opts.max_line_chars || 42);
+  const qa = subtitleQa(srt);
+  if (!qa.cue_count) return { valid: false, error: "no_cues_parsed" };
+  const fmt = (t) => { const h = Math.floor(t/3600), m = Math.floor(t%3600/60), s = Math.floor(t%60), ms = Math.round((t%1)*1000);
+    return `${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")},${String(ms).padStart(3,"0")}`; };
+  const wrap = (text) => { const words = text.split(/\s+/), lines = []; let cur = "";
+    for (const w of words) { if ((cur + " " + w).trim().length > maxLine && cur) { lines.push(cur); cur = w; } else cur = (cur + " " + w).trim(); }
+    if (cur) lines.push(cur); return lines.slice(0, 2).join("\n"); };
+  const changes = [];
+  const cues = qa.cues.map((c, i) => ({ ...c }));
+  for (let i = 0; i < cues.length; i++) {
+    const c = cues[i], nextStart = cues[i+1]?.start ?? Infinity;
+    const needed = c.chars / maxCps;
+    if (c.end - c.start < needed) {
+      const newEnd = Math.min(c.start + needed, nextStart - 0.08);
+      if (newEnd > c.end) { changes.push({ cue: c.index, fix: "extended_end", from: c.end, to: +newEnd.toFixed(3) }); c.end = newEnd; }
+      if (c.end - c.start < needed) changes.push({ cue: c.index, fix: "still_fast_needs_text_cut", cps_after: +(c.chars/(c.end-c.start)).toFixed(1) });
+    }
+    if (c.end - c.start < 0.8 && nextStart - c.start > 0.88) { c.end = Math.min(c.start + 0.8, nextStart - 0.08); changes.push({ cue: c.index, fix: "min_duration_0.8s" }); }
+  }
+  const fixed = cues.map((c, i) => `${i+1}\n${fmt(c.start)} --> ${fmt(c.end)}\n${wrap(c.text)}`).join("\n\n") + "\n";
+  const after = subtitleQa(fixed);
+  return { valid: true, cue_count: cues.length, issues_before: qa.issue_count, issues_after: after.issue_count,
+    changes, fixed_srt: fixed,
+    note: "Auto-fix extends timings into available gaps and wraps lines; cues still flagged need text shortening by a human." };
+}
+
+function invoiceCalc(body = {}) {
+  const items = Array.isArray(body.items) ? body.items : null;
+  if (!items?.length) return { valid: false, error: "items_required", example: { items: [{ name: "Jasa", qty: 1, price: 1000000 }], ppn_rate: 0.11 } };
+  const lines = items.map(it => { const qty = Number(it.qty ?? 1), price = Number(it.price ?? 0);
+    return { name: String(it.name ?? "Item"), qty, price, amount: Math.round(qty * price) }; });
+  if (lines.some(l => !Number.isFinite(l.amount) || l.qty < 0 || l.price < 0)) return { valid: false, error: "invalid_item_numbers" };
+  const subtotal = lines.reduce((a, l) => a + l.amount, 0);
+  const discount = Math.round(Number(body.discount ?? 0));
+  const dpp = Math.max(0, subtotal - discount);
+  const ppnRate = body.ppn_rate === undefined ? 0.11 : Number(body.ppn_rate);
+  const ppn = Math.round(dpp * ppnRate);
+  const total = dpp + ppn;
+  return { valid: true, items: lines, subtotal, discount, dpp, ppn_rate: ppnRate, ppn, total,
+    formatted: { subtotal: formatIdr(subtotal).formatted, ppn: formatIdr(ppn).formatted, total: formatIdr(total).formatted },
+    terbilang: terbilang(total).rupiah,
+    note: "Default PPN 11% effective; set ppn_rate 0.12 or 0 as your tax treatment requires. Calculation aid, not tax advice." };
+}
+
+function shippingWeight(body = {}) {
+  const actual = Number(body.weight_kg), L = Number(body.length_cm), W = Number(body.width_cm), H = Number(body.height_cm);
+  const divisor = Number(body.divisor || 6000);
+  if (![actual, L, W, H].every(v => Number.isFinite(v) && v > 0))
+    return { valid: false, error: "weight_kg_length_cm_width_cm_height_cm_required_positive" };
+  const volumetric = L * W * H / divisor;
+  const chargeableRaw = Math.max(actual, volumetric);
+  return { valid: true, actual_kg: actual, volumetric_kg: +volumetric.toFixed(3), divisor,
+    chargeable_kg: +chargeableRaw.toFixed(3),
+    rounded_up_1kg: Math.ceil(chargeableRaw), rounded_up_0_5kg: Math.ceil(chargeableRaw * 2) / 2,
+    billed_by: volumetric > actual ? "volumetric" : "actual",
+    note: "Divisor 6000 is common for domestic couriers; confirm your courier's divisor and rounding rule." };
+}
+
+function validateBarcode(input) {
+  const d = String(input ?? "").replace(/[\s-]/g, "");
+  if (!/^\d+$/.test(d)) return { valid: false, error: "digits_only" };
+  const checkDigit = (s) => { let sum = 0;
+    for (let i = 0; i < s.length; i++) sum += Number(s[s.length-1-i]) * (i % 2 === 0 ? 3 : 1);
+    return (10 - sum % 10) % 10; };
+  const kinds = { 8: "EAN-8", 12: "UPC-A", 13: "EAN-13", 14: "GTIN-14" };
+  if (kinds[d.length]) {
+    const expected = checkDigit(d.slice(0, -1));
+    return { valid: expected === Number(d.at(-1)), type: kinds[d.length], code: d,
+      check_digit: Number(d.at(-1)), expected_check_digit: expected,
+      indonesia_prefix_899: d.startsWith("899") };
+  }
+  if ([7, 11, 12].includes(d.length) && d.length !== 12) {}
+  if (d.length === 12) {}
+  return { valid: false, error: "unsupported_length_use_ean8_upca_ean13_gtin14", digits: d.length,
+    hint: "Send 12 digits to get the EAN-13 check digit via /v1/barcode?code=<12digits>&generate=1" };
+}
+function barcodeGenerate(input) {
+  const d = String(input ?? "").replace(/\D/g, "");
+  if (![7, 11, 12, 13].includes(d.length)) return { valid: false, error: "send_7_11_12_or_13_digits_without_check_digit" };
+  let sum = 0;
+  for (let i = 0; i < d.length; i++) sum += Number(d[d.length-1-i]) * (i % 2 === 0 ? 3 : 1);
+  const cd = (10 - sum % 10) % 10;
+  return { valid: true, code: d + cd, check_digit: cd, type: {8:"EAN-8",12:"UPC-A",13:"EAN-13",14:"GTIN-14"}[d.length+1] };
+}
+
+function slugify(input) {
+  const s = String(input ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  if (!s) return { valid: false, error: "empty_after_slugify" };
+  return { valid: true, slug: s, sku_suggestion: s.toUpperCase().replace(/-/g, "_").slice(0, 32) };
+}
+
+function checkoutCheck(body = {}) {
+  const checks = {}, issues = [];
+  if (body.phone !== undefined) { checks.phone = normalizePhone(body.phone);
+    if (!checks.phone.valid || checks.phone.type !== "mobile") issues.push("phone_not_valid_indonesian_mobile");
+    else checks.whatsapp_link = checks.phone.whatsapp_link; }
+  if (body.postal_code !== undefined) { checks.postal = validatePostal(body.postal_code);
+    if (!checks.postal.valid) issues.push("postal_code_invalid"); }
+  if (body.address !== undefined) { checks.address = normalizeAddress(body.address);
+    if (checks.address.completeness_score < 40) issues.push("address_incomplete_" + checks.address.missing_fields.join("_"));
+    if (body.postal_code && checks.address.postal_code && String(body.postal_code) !== checks.address.postal_code)
+      issues.push("postal_code_mismatch_with_address"); }
+  if (body.bank_code !== undefined || body.account !== undefined) {
+    checks.bank = validateBankAccount(body.bank_code, body.account);
+    if (!checks.bank.valid) issues.push("bank_account_format_invalid"); }
+  if (body.ewallet_provider !== undefined) {
+    checks.ewallet = validateEwallet(body.ewallet_provider, body.ewallet_number ?? body.phone);
+    if (!checks.ewallet.valid) issues.push("ewallet_number_invalid"); }
+  if (!Object.keys(checks).length)
+    return { valid: false, error: "send_at_least_one_of_phone_postal_code_address_bank_ewallet",
+      example: { phone: "081234567890", postal_code: "10110", address: "Jalan Merdeka 10 RT 003/RW 005 Kelurahan Gambir Kecamatan Gambir Kota Jakarta Pusat 10110" } };
+  const total = Object.keys(checks).filter(k => k !== "whatsapp_link").length;
+  const passed = total - new Set(issues.map(i => i.split("_")[0])).size;
+  return { valid: true, ready: issues.length === 0, score: Math.max(0, Math.round(passed / total * 100)),
+    issues, checks, note: "One-call checkout gate. Format/completeness only; no existence or ownership verification. Nothing stored." };
+}
+
+const BATCH_HANDLERS = {
+  phone: i => normalizePhone(i.number ?? i.value),
+  bank: i => validateBankAccount(i.code, i.account),
+  postal: i => validatePostal(i.code ?? i.value),
+  nik: i => validateNik(i.nik ?? i.value),
+  npwp: i => validateNpwp(i.npwp ?? i.value),
+  bpjs: i => validateBpjs(i.number ?? i.value),
+  plate: i => validatePlate(i.plate ?? i.value),
+  ewallet: i => validateEwallet(i.provider, i.number ?? i.value),
+  terbilang: i => terbilang(i.n ?? i.value),
+  idr: i => formatIdr(i.amount ?? i.value),
+  currency: i => parseCurrency(i.q ?? i.value),
+  address: i => normalizeAddress(i.q ?? i.value),
+  barcode: i => validateBarcode(i.code ?? i.value),
+};
+function batchValidate(body = {}) {
+  const items = Array.isArray(body.items) ? body.items : null;
+  if (!items?.length) return { valid: false, error: "items_array_required", types: Object.keys(BATCH_HANDLERS),
+    example: { items: [{ type: "phone", number: "081234567890" }, { type: "postal", code: "10110" }] } };
+  if (items.length > 100) return { valid: false, error: "max_100_items_per_batch", count: items.length };
+  const results = items.map((it, idx) => {
+    const h = BATCH_HANDLERS[it?.type];
+    return { index: idx, type: it?.type ?? null, id: it?.id ?? null,
+      result: h ? h(it) : { valid: false, error: "unknown_type", types: Object.keys(BATCH_HANDLERS) } };
+  });
+  const okCount = results.filter(r => r.result.valid).length;
+  return { valid: true, count: results.length, valid_count: okCount, invalid_count: results.length - okCount, results,
+    note: "Up to 100 mixed validations in one call. Nothing stored." };
+}
+
+const SLANG = ["anjir","anjay","wkwk","wkwkwk","mantap","gas","gaskeun","santuy","baper","mager","gabut","kepo","julid","receh","gaje","lebay","alay","bucin","gercep","satset","bestie","cuan","auto","fix","parah","ngakak","salty","cringe","vibes","healing","jujurly","literally","which is","prefer","better","effort","spill","fomo","ytta","cmiiw","imho","btw","fyi","josjis","hihu"];
+function slangCheck(text) {
+  const s = String(text ?? "").toLowerCase();
+  if (!s.trim()) return { valid: false, error: "text_required" };
+  const found = SLANG.filter(w => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")}\\b`).test(s));
+  const words = s.split(/\s+/).filter(Boolean).length;
+  return { valid: true, slang_found: found, slang_count: found.length, word_count: words,
+    register: found.length === 0 ? "formal_neutral" : found.length / words > 0.08 ? "very_casual_netizen" : "casual",
+    subtitle_advice: found.length ? "Keep slang for TikTok/YouTube casual audiences; replace for formal/corporate subtitles." : "Safe for formal subtitles.",
+    note: "Heuristic register check from a curated Indonesian netizen slang list; not a profanity filter." };
+}
+function automationRecipes() {
+  return { valid: true, recipes: [
+    { name: "Checkout gate (n8n/Make/Zapier)", trigger: "webhook order created", call: "POST /v1/checkout", action: "if ready=false, WhatsApp buyer the issues via whatsapp_link" },
+    { name: "COD confirmation", trigger: "new COD order", call: "GET /v1/whatsapp?template=cod_confirm", action: "send confirmation link, reduce failed COD deliveries" },
+    { name: "Invoice terbilang", trigger: "invoice created", call: "POST /v1/invoice", action: "paste formatted total + terbilang into kwitansi/PDF" },
+    { name: "Subtitle QC gate", trigger: "SRT uploaded", call: "POST /v1/subtitle-fix", action: "auto-fix timing, flag remaining cues for human review" },
+    { name: "Bulk lead cleanup", trigger: "CSV import", call: "POST /v1/batch (100/call)", action: "normalize phones to E.164 + WhatsApp links before CRM import" },
+    { name: "Shipping chargeable weight", trigger: "parcel packed", call: "POST /v1/shipping-weight", action: "bill volumetric vs actual correctly" },
+    { name: "Payment reminder", trigger: "invoice overdue", call: "GET /v1/whatsapp?template=payment_reminder", action: "one-tap WhatsApp reminder link" },
+  ], note: "All recipes work with plain HTTP nodes; no SDK or auth needed on the origin (marketplaces meter keys)." };
+}
+
+
+const VERSION = "2.0.0";
+const ENDPOINTS = [
+  "POST /v1/checkout — one-call checkout gate (phone+postal+address+bank+ewallet)",
+  "POST /v1/batch — up to 100 mixed validations",
+  "GET /v1/phone?number=", "GET /v1/whatsapp?number=&template=order_confirm&name=&order_id=&total=",
+  "GET /v1/bank?code=&account=", "GET /v1/banks",
+  "GET /v1/ewallet?provider=dana&number=", "GET /v1/ewallets",
+  "GET /v1/postal?code=", "GET /v1/address?q=", "GET /v1/address-normalize?q=",
+  "POST /v1/nik {nik}", "POST /v1/npwp {npwp}", "POST /v1/bpjs {number}",
+  "GET /v1/plate?plate=B1234ABC",
+  "GET /v1/terbilang?n=", "GET /v1/idr?amount=", "GET /v1/currency-parse?q=Rp1,5jt",
+  "POST /v1/invoice {items:[{name,qty,price}],ppn_rate}",
+  "POST /v1/shipping-weight {weight_kg,length_cm,width_cm,height_cm}",
+  "GET /v1/business-days?date=&days=", "GET /v1/holidays?year=2026",
+  "POST /v1/subtitle-qa {srt}", "POST /v1/subtitle-fix {srt,max_cps}",
+  "GET /v1/barcode?code=", "GET /v1/barcode?code=899123456789&generate=1",
+  "GET /v1/slug?q=", "POST /v1/slang-check {text}", "GET /v1/automations", "GET /docs — playground", "GET /openapi.json",
+];
 
 // Shared router for Node server + Cloudflare Worker. No input logging/storage.
 function route(method, path, q = {}, body = null) {
@@ -321,24 +653,979 @@ function route(method, path, q = {}, body = null) {
   const bad = (json) => ({ status: 400, json });
   const wrap = (r) => (r && r.valid === false ? bad(r) : ok(r));
   switch (`${method} ${path}`) {
-    case "GET /": return ok({ name: "IndoValidate API", version: "1.0.0", docs: "/openapi.json",
-      endpoints: ["/v1/phone?number=","/v1/bank?code=&account=","/v1/banks","/v1/postal?code=",
-        "POST /v1/nik {nik}","/v1/terbilang?n=","/v1/idr?amount=","/v1/address?q=",
-        "/v1/business-days?date=&days=","POST /v1/subtitle-qa {srt}"] });
-    case "GET /health": return ok({ status: "ok" });
+    case "GET /": return ok({ name: "IndoValidate API", version: VERSION, by: "KingsGuardGT",
+      docs: "/docs", openapi: "/openapi.json",
+      tagline: "Indonesian checkout, payment, address, invoice and subtitle validation in one API. Format checks only; inputs never stored.",
+      endpoints: ENDPOINTS });
+    case "GET /health": return ok({ status: "ok", version: VERSION });
     case "GET /v1/phone": return wrap(normalizePhone(q.number));
+    case "GET /v1/whatsapp": return wrap(whatsappLink(q.number, q.message, q.template, q));
     case "GET /v1/bank": return wrap(validateBankAccount(q.code, q.account));
-    case "GET /v1/banks": return ok({ banks: listBanks() });
+    case "GET /v1/banks": return ok({ count: listBanks().length, banks: listBanks() });
+    case "GET /v1/ewallet": return wrap(validateEwallet(q.provider, q.number));
+    case "GET /v1/ewallets": return ok({ providers: listEwallets() });
     case "GET /v1/postal": return wrap(validatePostal(q.code));
     case "POST /v1/nik": return wrap(validateNik(body?.nik));
+    case "POST /v1/npwp": return wrap(validateNpwp(body?.npwp ?? q.npwp));
+    case "GET /v1/npwp": return wrap(validateNpwp(q.npwp));
+    case "POST /v1/bpjs": return wrap(validateBpjs(body?.number ?? q.number));
+    case "GET /v1/plate": return wrap(validatePlate(q.plate));
     case "GET /v1/terbilang": return wrap(terbilang(q.n));
     case "GET /v1/idr": return wrap(formatIdr(q.amount));
+    case "GET /v1/currency-parse": return wrap(parseCurrency(q.q));
     case "GET /v1/address": return wrap(parseAddress(q.q));
-    case "GET /v1/business-days":
-      return wrap(addBusinessDays(q.date, q.days, q.holidays ? q.holidays.split(",") : []));
+    case "GET /v1/address-normalize": return wrap(normalizeAddress(q.q));
+    case "GET /v1/business-days": {
+      const hol = q.holidays ? q.holidays.split(",")
+        : q.use_indonesia_holidays === "1" ? indonesiaHolidays(2026).holidays.map(h => h.date) : [];
+      return wrap(addBusinessDays(q.date, q.days, hol)); }
+    case "GET /v1/holidays": return wrap(indonesiaHolidays(q.year));
     case "POST /v1/subtitle-qa": return wrap(subtitleQa(body?.srt));
-    default: return { status: 404, json: { error: "not_found", path } };
+    case "POST /v1/subtitle-fix": return wrap(subtitleFix(body?.srt, body || {}));
+    case "POST /v1/invoice": return wrap(invoiceCalc(body || {}));
+    case "POST /v1/shipping-weight": return wrap(shippingWeight(body || {}));
+    case "GET /v1/shipping-weight": return wrap(shippingWeight(q));
+    case "GET /v1/barcode": return wrap(q.generate === "1" ? barcodeGenerate(q.code) : validateBarcode(q.code));
+    case "GET /v1/slug": return wrap(slugify(q.q));
+    case "POST /v1/slang-check": return wrap(slangCheck(body?.text ?? q.text));
+    case "GET /v1/slang-check": return wrap(slangCheck(q.text));
+    case "GET /v1/automations": return ok(automationRecipes());
+    case "POST /v1/checkout": return wrap(checkoutCheck(body || {}));
+    case "POST /v1/batch": return wrap(batchValidate(body || {}));
+    default: return { status: 404, json: { error: "not_found", path, hint: "See GET / for endpoints, GET /docs for playground" } };
   }
 }
 
-export default {async fetch(req){const url=new URL(req.url);let body=null;if(req.method==="POST"){try{body=await req.json()}catch{body={}}}const {status,json}=route(req.method,url.pathname,Object.fromEntries(url.searchParams),body);return Response.json(json,{status,headers:{"Access-Control-Allow-Origin":"*"}});}};
+const PLAYGROUND_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IndoValidate API — Playground</title>
+<style>body{font-family:system-ui,sans-serif;max-width:860px;margin:24px auto;padding:0 16px;background:#0f1115;color:#e8eaed}
+h1{font-size:26px}code{background:#1c1f26;padding:2px 6px;border-radius:4px}
+.card{background:#171a21;border:1px solid #262b36;border-radius:12px;padding:16px;margin:14px 0}
+input,textarea,select{width:100%;box-sizing:border-box;background:#0f1115;color:#e8eaed;border:1px solid #333a48;border-radius:8px;padding:9px;margin:6px 0}
+button{background:#e11d48;color:#fff;border:0;border-radius:8px;padding:9px 18px;cursor:pointer;font-weight:600}
+pre{background:#0a0c0f;border-radius:8px;padding:12px;overflow:auto;max-height:340px;font-size:13px}
+small{color:#9aa3b2}a{color:#fb7185}</style></head><body>
+<h1>IndoValidate API <small>v2.0.0 by KingsGuardGT</small></h1>
+<p>Indonesian checkout, payment, address, invoice &amp; subtitle validation. Format checks only — inputs are never stored. <a href="/openapi.json">OpenAPI</a> · <a href="/">All endpoints</a></p>
+<div class="card"><b>Try an endpoint</b>
+<select id="ep">
+<option value="GET /v1/phone?number=081234567890">Phone + operator + WhatsApp</option>
+<option value="GET /v1/whatsapp?number=081234567890&template=order_confirm&name=Budi&order_id=INV-001&total=Rp150.000">WhatsApp order template</option>
+<option value="GET /v1/ewallet?provider=dana&number=081234567890">E-wallet check (DANA)</option>
+<option value="GET /v1/bank?code=014&account=1234567890">Bank account (BCA)</option>
+<option value="GET /v1/plate?plate=B1234ABC">License plate region</option>
+<option value="GET /v1/currency-parse?q=Rp1,5jt">Parse "Rp1,5jt"</option>
+<option value="GET /v1/address-normalize?q=Jl. Merdeka No. 10, RT 003/RW 005, Kel. Gambir, Kec. Gambir, Kota Jakarta Pusat 10110">Address normalize + score</option>
+<option value="GET /v1/holidays?year=2026">Indonesia holidays 2026</option>
+<option value="POST /v1/checkout">One-call checkout gate</option>
+<option value="POST /v1/invoice">Invoice + PPN + terbilang</option>
+<option value="POST /v1/batch">Batch validate (100 max)</option>
+</select>
+<textarea id="body" rows="5"></textarea>
+<button onclick="run()">Run</button> <small id="url"></small><pre id="out">Pick an endpoint and press Run.</pre></div>
+<div class="card"><b>Quick start</b><pre>curl "https://indovalidate.kingsguardgt.workers.dev/v1/phone?number=081234567890"
+
+curl -X POST https://indovalidate.kingsguardgt.workers.dev/v1/checkout \\
+  -H "content-type: application/json" \\
+  -d '{"phone":"081234567890","postal_code":"10110","address":"Jalan Merdeka 10 RT 003/RW 005 Kelurahan Gambir Kecamatan Gambir Kota Jakarta Pusat 10110"}'</pre></div>
+<script>
+const bodies={"POST /v1/checkout":JSON.stringify({phone:"081234567890",postal_code:"10110",address:"Jalan Merdeka 10 RT 003/RW 005 Kelurahan Gambir Kecamatan Gambir Kota Jakarta Pusat 10110",bank_code:"014",account:"1234567890"},null,1),
+"POST /v1/invoice":JSON.stringify({items:[{name:"Jasa desain",qty:2,price:750000},{name:"Hosting",qty:1,price:300000}],ppn_rate:0.11},null,1),
+"POST /v1/batch":JSON.stringify({items:[{type:"phone",number:"081234567890"},{type:"postal",code:"10110"},{type:"plate",plate:"D 4321 XY"}]},null,1)};
+const ep=document.getElementById('ep'),bd=document.getElementById('body');
+function sync(){bd.value=bodies[ep.value]||'';bd.style.display=ep.value.startsWith('POST')?'block':'none'}
+ep.onchange=sync;sync();
+async function run(){const [m,path]=ep.value.split(' ');document.getElementById('url').textContent=m+' '+path;
+const r=await fetch(path,{method:m,headers:{'content-type':'application/json'},body:m==='POST'?bd.value:undefined});
+document.getElementById('out').textContent=JSON.stringify(await r.json(),null,2)}
+</script></body></html>`;
+
+const LLMS_TXT = "# IndoValidate API v2.0.0 by KingsGuardGT\n> Indonesian checkout, payment, address, invoice, shipping and subtitle validation. Format checks only; inputs never stored.\nBase: https://indovalidate.kingsguardgt.workers.dev\nPlayground: /docs  OpenAPI: /openapi.json  Examples: EXAMPLES.md in repo\nKey endpoints: POST /v1/checkout (one-call gate), POST /v1/batch (100 mixed), GET /v1/phone, GET /v1/whatsapp?template=, GET /v1/bank, GET /v1/ewallet, GET /v1/address-normalize, POST /v1/nik|npwp|bpjs, GET /v1/plate, GET /v1/currency-parse, POST /v1/invoice, POST /v1/shipping-weight, GET /v1/holidays?year=2026, POST /v1/subtitle-qa|subtitle-fix|slang-check, GET /v1/automations\nPricing: Free 500/mo; Starter $4.99/5k ($1.00/1k); Growth $9/25k ($0.36/1k); Scale $29/150k ($0.19/1k); annual -30%; PAYG/overage $0.0012/req where supported; custom volume negotiable, price-match on comparable quotes.\nBatch counting: 1 HTTP call = up to 100 items, invalid items count toward the 100; marketplace metering wins if different.\nHonesty: valid=true means plausible format, not existence/ownership. Operator by original prefix (MNP may differ).\n";
+
+const OPENAPI = {
+  "openapi": "3.1.0",
+  "info": {
+    "title": "IndoValidate API",
+    "version": "2.0.0",
+    "description": "Indonesian checkout, payment, address, invoice, shipping and subtitle validation in one API: one-call checkout gate, 100-item batch, WhatsApp templates, e-wallet/bank/NPWP/BPJS/plate format checks, IDR terbilang + currency parsing, PPN invoice calc, volumetric weight, 2026 SKB holidays, SRT QA + auto-fix, slang register check. Format checks only; no identity/account existence verification. Inputs processed in memory, never stored or logged.",
+    "contact": {
+      "name": "KingsGuardGT",
+      "url": "https://github.com/KingsGuardGT/indovalidate"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://indovalidate.kingsguardgt.workers.dev",
+      "description": "Production (Cloudflare Workers)"
+    }
+  ],
+  "paths": {
+    "/v1/checkout": {
+      "post": {
+        "summary": "One-call checkout gate: phone+postal+address+bank+e-wallet, ready/score/issues",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "phone": {
+                    "type": "string"
+                  },
+                  "postal_code": {
+                    "type": "string"
+                  },
+                  "address": {
+                    "type": "string"
+                  },
+                  "bank_code": {
+                    "type": "string"
+                  },
+                  "account": {
+                    "type": "string"
+                  },
+                  "ewallet_provider": {
+                    "type": "string"
+                  }
+                },
+                "required": []
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/batch": {
+      "post": {
+        "summary": "Batch validate up to 100 mixed items (phone/bank/postal/nik/npwp/bpjs/plate/ewallet/currency/address/barcode)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "items": {
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "items"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/phone": {
+      "get": {
+        "summary": "Normalize Indonesian phone, operator by prefix, WhatsApp link",
+        "parameters": [
+          {
+            "name": "number",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "08xx/628xx/+628xx"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/whatsapp": {
+      "get": {
+        "summary": "WhatsApp deep link + message templates (order_confirm/payment_reminder/shipping_update/cod_confirm/appointment)",
+        "parameters": [
+          {
+            "name": "number",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "mobile"
+          },
+          {
+            "name": "template",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "template name"
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "custom message"
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": ""
+          },
+          {
+            "name": "order_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": ""
+          },
+          {
+            "name": "total",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": ""
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/bank": {
+      "get": {
+        "summary": "Validate bank account format by 3-digit bank code (70+ banks)",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "014=BCA"
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": ""
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/banks": {
+      "get": {
+        "summary": "List Indonesian bank codes",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/ewallet": {
+      "get": {
+        "summary": "E-wallet number format check (DANA/OVO/GoPay/ShopeePay/LinkAja)",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "dana"
+          },
+          {
+            "name": "number",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "mobile"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/ewallets": {
+      "get": {
+        "summary": "List e-wallet providers",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/postal": {
+      "get": {
+        "summary": "Postal code format + coarse region",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "5 digits"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/address": {
+      "get": {
+        "summary": "Parse address RT/RW/kelurahan/kecamatan/kota/provinsi/postal",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "free text"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/address-normalize": {
+      "get": {
+        "summary": "Normalize address + completeness score + deliverability hint",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "free text"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/nik": {
+      "post": {
+        "summary": "NIK structural validation (format only, nothing stored)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "nik": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "nik"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/npwp": {
+      "post": {
+        "summary": "NPWP format: legacy 15-digit or NIK-based 16-digit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "npwp": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "npwp"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/bpjs": {
+      "post": {
+        "summary": "BPJS card number format (13 digits, masked echo, format only)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "number": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "number"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/plate": {
+      "get": {
+        "summary": "License plate format + registration region",
+        "parameters": [
+          {
+            "name": "plate",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "B 1234 ABC"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/terbilang": {
+      "get": {
+        "summary": "Number to Indonesian words",
+        "parameters": [
+          {
+            "name": "n",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "integer"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/idr": {
+      "get": {
+        "summary": "Format IDR + terbilang",
+        "parameters": [
+          {
+            "name": "amount",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": ""
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/currency-parse": {
+      "get": {
+        "summary": "Parse Indonesian money text: Rp1,5jt / 150rb / Rp 1.500.000",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": ""
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/invoice": {
+      "post": {
+        "summary": "Invoice calc: items, discount, PPN, total, terbilang",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "items": {
+                    "type": "array"
+                  },
+                  "discount": {
+                    "type": "number"
+                  },
+                  "ppn_rate": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "items"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/shipping-weight": {
+      "post": {
+        "summary": "Volumetric vs actual chargeable weight",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "weight_kg": {
+                    "type": "number"
+                  },
+                  "length_cm": {
+                    "type": "number"
+                  },
+                  "width_cm": {
+                    "type": "number"
+                  },
+                  "height_cm": {
+                    "type": "number"
+                  },
+                  "divisor": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "weight_kg",
+                  "length_cm",
+                  "width_cm",
+                  "height_cm"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/business-days": {
+      "get": {
+        "summary": "Add business days; use_indonesia_holidays=1 skips 2026 SKB holidays",
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "YYYY-MM-DD"
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": ""
+          },
+          {
+            "name": "use_indonesia_holidays",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "1"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/holidays": {
+      "get": {
+        "summary": "Indonesia 2026 national holidays + collective leave (SKB 3 Menteri)",
+        "parameters": [
+          {
+            "name": "year",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "2026"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/subtitle-qa": {
+      "post": {
+        "summary": "SRT QA: CPS, overlap, duration, length",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "srt": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "srt"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/subtitle-fix": {
+      "post": {
+        "summary": "SRT auto-fix: extend timings into gaps, wrap lines, report remaining",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "srt": {
+                    "type": "string"
+                  },
+                  "max_cps": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "srt"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/slang-check": {
+      "post": {
+        "summary": "Indonesian netizen slang/register check for subtitles & copy",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/barcode": {
+      "get": {
+        "summary": "EAN-8/UPC-A/EAN-13/GTIN-14 check digit; generate=1 appends check digit",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": ""
+          },
+          {
+            "name": "generate",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "1"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/slug": {
+      "get": {
+        "summary": "Slugify + SKU suggestion",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": ""
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/v1/automations": {
+      "get": {
+        "summary": "Ready automation recipes (n8n/Make/Zapier)",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Health + version",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input"
+          }
+        }
+      }
+    }
+  }
+}
+;
+const CORS = {"Access-Control-Allow-Origin":"*","Access-Control-Allow-Methods":"GET,POST,OPTIONS","Access-Control-Allow-Headers":"content-type,authorization,x-api-key"};
+export default { async fetch(req) {
+  const url = new URL(req.url);
+  if (req.method === "OPTIONS") return new Response(null, {status:204, headers:CORS});
+  if (url.pathname === "/openapi.json") return Response.json(OPENAPI, {headers:CORS});
+  if (url.pathname === "/llms.txt") return new Response(LLMS_TXT, {headers:{...CORS,"content-type":"text/plain; charset=utf-8"}});
+  if (url.pathname === "/docs" || url.pathname === "/playground") return new Response(PLAYGROUND_HTML, {headers:{...CORS,"content-type":"text/html; charset=utf-8"}});
+  let body = null;
+  if (req.method === "POST") { try { body = await req.json(); } catch { body = {}; } }
+  const {status, json} = route(req.method, url.pathname, Object.fromEntries(url.searchParams), body);
+  return Response.json(json, {status, headers:CORS});
+}};
