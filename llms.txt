@@ -1,0 +1,12 @@
+# IndoValidate v2
+
+> Indonesian data validation API — 29 endpoints for phone, bank, NIK/KTP, NPWP, address, IDR currency, dates, names, plates, postal codes, e-wallets, QRIS, SIM, passport, BPJS, PLN, and batch validation.
+
+Base URL: https://indovalidate.kingsguardgt.workers.dev
+Health: https://indovalidate.kingsguardgt.workers.dev/health
+OpenAPI: https://github.com/KingsGuardGT/indovalidate/blob/main/openapi.json
+Docs: https://github.com/KingsGuardGT/indovalidate/blob/main/README.md
+Examples: https://github.com/KingsGuardGT/indovalidate/blob/main/EXAMPLES.md
+Benchmark: https://github.com/KingsGuardGT/indovalidate/blob/main/BENCHMARK.md
+
+Pricing: Free 500 requests/month; $4.99 for 5,000; $9 for 25,000; $29 for 150,000. Annual plans 30% off where supported.
