@@ -138,8 +138,23 @@ const BANKS = {
   "950": ["Bank Commonwealth", [10]],
 };
 
+const BANK_ALIASES = {};
+for (const [code, [name]] of Object.entries(BANKS)) {
+  const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const paren = name.match(/\(([^)]+)\)/)?.[1];
+  for (const a of [name, name.replace(/\([^)]*\)/g, ""), paren,
+                   name.replace(/^Bank\s+/i, ""), name.replace(/^Bank\s+/i, "").replace(/\([^)]*\)/g, "")]) {
+    if (a) BANK_ALIASES[norm(a)] = code;
+  }
+}
+Object.assign(BANK_ALIASES, { bca: "014", bri: "002", bni: "009", btn: "200", bsi: "451",
+  jenius: "213", btpn: "213", seabank: "535", blu: "501", mandiri: "008", cimb: "022",
+  danamon: "011", permata: "013", maybank: "016", panin: "019", ocbc: "028", hsbc: "041" });
+
 function validateBankAccount(bankCode, account) {
-  const code = String(bankCode ?? "").padStart(3, "0");
+  const raw = String(bankCode ?? "").trim();
+  const alias = BANK_ALIASES[raw.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()];
+  const code = alias ?? raw.padStart(3, "0");
   const acct = String(account ?? "").replace(/[\s-]/g, "");
   const bank = BANKS[code];
   if (!bank) return { valid: false, error: "unknown_bank_code", bank_code: code };
@@ -176,7 +191,7 @@ function validatePostal(code) {
   if (!/^\d{5}$/.test(c)) return { valid: false, error: "postal_code_must_be_5_digits" };
   if (c === "00000") return { valid: false, error: "invalid_postal_code" };
   return { valid: true, postal_code: c, region_approx: POSTAL_REGIONS[c[0]] ?? "Unknown",
-    note: "Format + coarse region only; exact kelurahan mapping requires a licensed postal dataset." };
+    check: "format_and_region_prefix_only", note: "Format and region prefix only; a 5-digit code such as 99999 can pass format without being a real assigned postal code. Exact kelurahan mapping requires a licensed postal dataset." };
 }
 
 const PROVINCE_CODES = new Set(["11","12","13","14","15","16","17","18","19","21","31","32","33","34","35","36","51","52","53","61","62","63","64","65","71","72","73","74","75","76","81","82","91","92","93","94","95","96"]);
@@ -503,25 +518,32 @@ function subtitleFix(srt, opts = {}) {
   const after = subtitleQa(fixed);
   return { valid: true, cue_count: cues.length, issues_before: qa.issue_count, issues_after: after.issue_count,
     changes, fixed_srt: fixed,
-    note: "Auto-fix extends timings into available gaps and wraps lines; cues still flagged need text shortening by a human." };
+    can_fix: ["extend_end_into_gap", "min_duration_0.8s", "wrap_lines"], cannot_fix: ["reading_speed_when_no_gap", "overlap_without_moving_cues", "text_too_long_for_duration"], note: "Auto-fix only extends cue end times into available gaps (never moves starts, so overlaps and reading-speed issues with no gap remain), enforces 0.8s minimum where space allows, and wraps lines. Remaining flagged cues need text shortening or retiming by a human; check issues_after." };
 }
 
 function invoiceCalc(body = {}) {
   const items = Array.isArray(body.items) ? body.items : null;
   if (!items?.length) return { valid: false, error: "items_required", example: { items: [{ name: "Jasa", qty: 1, price: 1000000 }], ppn_rate: 0.11 } };
-  const lines = items.map(it => { const qty = Number(it.qty ?? 1), price = Number(it.price ?? 0);
+  if (items.some(it => !it || it.qty === undefined || it.qty === null || it.price === undefined || it.price === null))
+    return { valid: false, error: "item_qty_and_price_required", hint: "Each item needs qty and price, e.g. {name:\"Kopi\", qty:2, price:75000}. quantity/unit_price are not accepted.",
+      example: { items: [{ name: "Kopi", qty: 2, price: 75000 }], discount: 10000, ppn_rate: 0.11 } };
+  const lines = items.map(it => { const qty = Number(it.qty), price = Number(it.price);
     return { name: String(it.name ?? "Item"), qty, price, amount: Math.round(qty * price) }; });
-  if (lines.some(l => !Number.isFinite(l.amount) || l.qty < 0 || l.price < 0)) return { valid: false, error: "invalid_item_numbers" };
+  if (lines.some(l => !Number.isFinite(l.amount) || !Number.isFinite(l.qty) || !Number.isFinite(l.price) || l.qty < 0 || l.price < 0)) return { valid: false, error: "invalid_item_numbers" };
   const subtotal = lines.reduce((a, l) => a + l.amount, 0);
   const discount = Math.round(Number(body.discount ?? 0));
+  if (!Number.isFinite(discount) || discount < 0) return { valid: false, error: "invalid_discount" };
   const dpp = Math.max(0, subtotal - discount);
-  const ppnRate = body.ppn_rate === undefined ? 0.11 : Number(body.ppn_rate);
+  let ppnRate = body.ppn_rate === undefined ? 0.11 : Number(body.ppn_rate);
+  if (!Number.isFinite(ppnRate) || ppnRate < 0 || ppnRate > 100)
+    return { valid: false, error: "invalid_ppn_rate", hint: "ppn_rate is a fraction (0.11 = 11%) or a percent up to 100 (11 = 11%)." };
+  if (ppnRate > 1) ppnRate = ppnRate / 100; // 11 means 11 percent, never 1100%
   const ppn = Math.round(dpp * ppnRate);
   const total = dpp + ppn;
   return { valid: true, items: lines, subtotal, discount, dpp, ppn_rate: ppnRate, ppn, total,
     formatted: { subtotal: formatIdr(subtotal).formatted, ppn: formatIdr(ppn).formatted, total: formatIdr(total).formatted },
     terbilang: terbilang(total).rupiah,
-    note: "Default PPN 11% effective; set ppn_rate 0.12 or 0 as your tax treatment requires. Calculation aid, not tax advice." };
+    note: "ppn_rate is a fraction (0.11 = 11%); a value above 1 up to 100 is read as percent (11 = 11%). Default 11% effective; set 0.12 or 0 as your tax treatment requires. Calculation aid, not tax advice." };
 }
 
 function shippingWeight(body = {}) {
@@ -628,7 +650,7 @@ function batchValidate(body = {}) {
     note: "Up to 100 mixed validations in one call. Nothing stored." };
 }
 
-const SLANG = ["anjir","anjay","wkwk","wkwkwk","mantap","gas","gaskeun","santuy","baper","mager","gabut","kepo","julid","receh","gaje","lebay","alay","bucin","gercep","satset","bestie","cuan","auto","fix","parah","ngakak","salty","cringe","vibes","healing","jujurly","literally","which is","prefer","better","effort","spill","fomo","ytta","cmiiw","imho","btw","fyi","josjis","hihu"];
+const SLANG = ["gue","gua","gw","lo","lu","gak","ga","nggak","ngga","enggak","kagak","bgt","udh","udah","nih","dong","sih","deh","kok","aja","doang","emang","kayak","gitu","gini","banget","bingit","ngapain","abis","capek bgt","anjir","anjay","wkwk","wkwkwk","mantap","gas","gaskeun","santuy","baper","mager","gabut","kepo","julid","receh","gaje","lebay","alay","bucin","gercep","satset","bestie","cuan","auto","fix","parah","ngakak","salty","cringe","vibes","healing","jujurly","literally","which is","prefer","better","effort","spill","fomo","ytta","cmiiw","imho","btw","fyi","josjis","hihu"];
 function slangCheck(text) {
   const s = String(text ?? "").toLowerCase();
   if (!s.trim()) return { valid: false, error: "text_required" };
@@ -683,7 +705,7 @@ function route(method, path, q = {}, body = null) {
     case "GET /health": return ok({ status: "ok", version: VERSION });
     case "GET /v1/phone": return wrap(normalizePhone(q.number));
     case "GET /v1/whatsapp": return wrap(whatsappLink(q.number, q.message, q.template, q));
-    case "GET /v1/bank": return wrap(validateBankAccount(q.code, q.account));
+    case "GET /v1/bank": return wrap(validateBankAccount(q.code ?? q.bank ?? q.bank_code, q.account));
     case "GET /v1/banks": return ok({ count: listBanks().length, banks: listBanks() });
     case "GET /v1/ewallet": return wrap(validateEwallet(q.provider, q.number));
     case "GET /v1/ewallets": return ok({ providers: listEwallets() });
@@ -1164,7 +1186,7 @@ const OPENAPI = {
     },
     "/v1/bank": {
       "get": {
-        "summary": "Validate bank account format by 3-digit bank code (70+ banks)",
+        "summary": "Validate bank account format by numeric bank code (code=014) or bank name (code=BCA); bank=014 also accepted",
         "parameters": [
           {
             "name": "code",
@@ -1173,7 +1195,7 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": "014=BCA",
+            "description": "Numeric 3-digit bank code (014=BCA) or bank name/abbreviation (BCA, BRI, Mandiri)",
             "example": "014"
           },
           {
@@ -2026,7 +2048,7 @@ const OPENAPI = {
     },
     "/v1/postal": {
       "get": {
-        "summary": "Postal code format + coarse region",
+        "summary": "Postal code format and region-prefix check only; not proof the code is assigned",
         "parameters": [
           {
             "name": "code",
@@ -2468,34 +2490,49 @@ const OPENAPI = {
             "application/json": {
               "schema": {
                 "type": "object",
+                "required": [
+                  "items"
+                ],
                 "properties": {
                   "items": {
-                    "type": "array"
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "qty",
+                        "price"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "qty": {
+                          "type": "number"
+                        },
+                        "price": {
+                          "type": "number"
+                        }
+                      }
+                    }
                   },
                   "discount": {
                     "type": "number"
                   },
                   "ppn_rate": {
-                    "type": "number"
+                    "type": "number",
+                    "description": "Fraction, 0.11 means 11 percent. A value above 1 up to 100 is read as percent (11 means 11 percent)."
                   }
-                },
-                "required": [
-                  "items"
-                ]
+                }
               },
               "example": {
                 "items": [
                   {
-                    "name": "Jasa desain",
+                    "name": "Kopi",
                     "qty": 2,
-                    "price": 750000
-                  },
-                  {
-                    "name": "Hosting",
-                    "qty": 1,
-                    "price": 300000
+                    "price": 75000
                   }
                 ],
+                "discount": 10000,
                 "ppn_rate": 0.11
               }
             }
@@ -2895,7 +2932,7 @@ const OPENAPI = {
     },
     "/v1/subtitle-fix": {
       "post": {
-        "summary": "SRT auto-fix: extend timings into gaps, wrap lines, report remaining",
+        "summary": "SRT auto-fix: extends ends into gaps, wraps lines; cannot fix overlap or reading speed with no gap - see issues_after",
         "requestBody": {
           "required": true,
           "content": {
@@ -2963,7 +3000,7 @@ const OPENAPI = {
                 ]
               },
               "example": {
-                "text": "anjir wkwk mantap banget bestie"
+                "text": "gue gak bgt nih, udh capek"
               }
             }
           }

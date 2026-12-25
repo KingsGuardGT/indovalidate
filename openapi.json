@@ -395,7 +395,7 @@
     },
     "/v1/bank": {
       "get": {
-        "summary": "Validate bank account format by 3-digit bank code (70+ banks)",
+        "summary": "Validate bank account format by numeric bank code (code=014) or bank name (code=BCA); bank=014 also accepted",
         "parameters": [
           {
             "name": "code",
@@ -404,7 +404,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "014=BCA",
+            "description": "Numeric 3-digit bank code (014=BCA) or bank name/abbreviation (BCA, BRI, Mandiri)",
             "example": "014"
           },
           {
@@ -1257,7 +1257,7 @@
     },
     "/v1/postal": {
       "get": {
-        "summary": "Postal code format + coarse region",
+        "summary": "Postal code format and region-prefix check only; not proof the code is assigned",
         "parameters": [
           {
             "name": "code",
@@ -1699,34 +1699,49 @@
             "application/json": {
               "schema": {
                 "type": "object",
+                "required": [
+                  "items"
+                ],
                 "properties": {
                   "items": {
-                    "type": "array"
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "qty",
+                        "price"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "qty": {
+                          "type": "number"
+                        },
+                        "price": {
+                          "type": "number"
+                        }
+                      }
+                    }
                   },
                   "discount": {
                     "type": "number"
                   },
                   "ppn_rate": {
-                    "type": "number"
+                    "type": "number",
+                    "description": "Fraction, 0.11 means 11 percent. A value above 1 up to 100 is read as percent (11 means 11 percent)."
                   }
-                },
-                "required": [
-                  "items"
-                ]
+                }
               },
               "example": {
                 "items": [
                   {
-                    "name": "Jasa desain",
+                    "name": "Kopi",
                     "qty": 2,
-                    "price": 750000
-                  },
-                  {
-                    "name": "Hosting",
-                    "qty": 1,
-                    "price": 300000
+                    "price": 75000
                   }
                 ],
+                "discount": 10000,
                 "ppn_rate": 0.11
               }
             }
@@ -2126,7 +2141,7 @@
     },
     "/v1/subtitle-fix": {
       "post": {
-        "summary": "SRT auto-fix: extend timings into gaps, wrap lines, report remaining",
+        "summary": "SRT auto-fix: extends ends into gaps, wraps lines; cannot fix overlap or reading speed with no gap - see issues_after",
         "requestBody": {
           "required": true,
           "content": {
@@ -2194,7 +2209,7 @@
                 ]
               },
               "example": {
-                "text": "anjir wkwk mantap banget bestie"
+                "text": "gue gak bgt nih, udh capek"
               }
             }
           }
