@@ -242,46 +242,70 @@ function terbilang(input) {
 function formatIdr(amount) {
   const n = Number(amount);
   if (!Number.isFinite(n)) return { valid: false, error: "not_a_number" };
-  const formatted = new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n);
-  const grouped = new Intl.NumberFormat("id-ID").format(Math.trunc(n));
+  const frac = Number.isInteger(n) ? 0 : 2; // keep sen decimals, e.g. Rp1.500.000,50
+  const formatted = new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", minimumFractionDigits: frac, maximumFractionDigits: frac }).format(n);
+  const grouped = new Intl.NumberFormat("id-ID", { minimumFractionDigits: frac, maximumFractionDigits: frac }).format(n);
   return { valid: true, amount: n, formatted, grouped, terbilang: terbilang(Math.trunc(n)).rupiah ?? null };
 }
+
+// Bare city names commonly written without the "Kota" prefix.
+const BARE_CITIES = ["Jakarta Pusat", "Jakarta Selatan", "Jakarta Timur", "Jakarta Barat", "Jakarta Utara",
+  "Kepulauan Seribu", "Tangerang Selatan", "Bandar Lampung", "Surabaya", "Bandung", "Medan", "Semarang",
+  "Makassar", "Palembang", "Tangerang", "Bekasi", "Depok", "Bogor", "Yogyakarta", "Surakarta",
+  "Denpasar", "Balikpapan", "Samarinda", "Pontianak", "Banjarmasin", "Manado", "Batam", "Pekanbaru",
+  "Padang", "Jambi", "Bengkulu", "Malang", "Solo", "Jakarta"];
+const CITY_ALT = BARE_CITIES.map(c => c.replace(/ /g, "\\s+")).join("|");
 
 function parseAddress(input) {
   const s = String(input ?? "").trim();
   if (!s) return { valid: false, error: "empty_address" };
   const grab = (re) => { const m = s.match(re); return m ? (m[1] ?? m[0]).trim().replace(/[,]+$/, "") : null; };
   const postal = grab(/\b(\d{5})\b/);
-  const rtRw = s.match(/RT\.?\s*0*(\d{1,3})\s*[/\\]\s*RW\.?\s*0*(\d{1,3})/i);
+  // RT/RW with slash ("RT 02/RW 05") or without ("RT 02 RW 05")
+  const rtRw = s.match(/\bRT\.?\s*0*(\d{1,3})(?:\s*[/\\]\s*|\s+)RW\.?\s*0*(\d{1,3})/i);
+  const kelurahan = grab(new RegExp(`\\b(?:Kelurahan|Kel\\.?|Desa)\\s+([^,]+?)(?=\\s+(?:Kecamatan|Kec\\.?|Kota|Kabupaten|Kab\\.?|Provinsi|Prov\\.?|${CITY_ALT})\\b|,|\\s+\\d{5}\\b|$)`, "i"));
+  const kecamatan = grab(new RegExp(`\\b(?:Kecamatan|Kec\\.?)\\s+([^,]+?)(?=\\s+(?:Kota|Kabupaten|Kab\\.?|Provinsi|Prov\\.?|${CITY_ALT})\\b|,|\\s+\\d{5}\\b|$)`, "i"));
+  const kota = grab(/(?:\b(?:Kota|Kabupaten|Kab\.)\s+[^,]+?)(?=\s+(?:Provinsi|Prov\.)\b|,|\s+\d{5}\b|$)/i)
+    ?? grab(new RegExp(`\\b(${CITY_ALT})\\b`, "i"));
   return {
     valid: true,
     original: s,
     rt: rtRw ? rtRw[1].padStart(3, "0") : null,
     rw: rtRw ? rtRw[2].padStart(3, "0") : null,
-    kelurahan_desa: grab(/(?:Kelurahan|Kel\.|Desa)\s+([^,]+?)(?=\s+(?:Kecamatan|Kec\.|Kota|Kabupaten|Kab\.|Provinsi|Prov\.)\b|,|\s+\d{5}\b|$)/i),
-    kecamatan: grab(/(?:Kecamatan|Kec\.)\s+([^,]+?)(?=\s+(?:Kota|Kabupaten|Kab\.|Provinsi|Prov\.)\b|,|\s+\d{5}\b|$)/i),
-    kota_kabupaten: grab(/((?:Kota|Kabupaten|Kab\.)\s+[^,]+?)(?=\s+(?:Provinsi|Prov\.)\b|,|\s+\d{5}\b|$)/i),
-    provinsi: grab(/(?:Provinsi|Prov\.)\s+([^,]+?)(?=,|\s+\d{5}\b|$)/i),
+    kelurahan_desa: kelurahan,
+    kecamatan,
+    kota_kabupaten: kota,
+    provinsi: grab(/\b(?:Provinsi|Prov\.?)\s+([^,]+?)(?=,|\s+\d{5}\b|$)/i),
     postal_code: postal,
     postal: postal ? validatePostal(postal) : null,
     completeness: {
-      has_rt_rw: !!rtRw, has_kelurahan: !!grab(/(?:Kelurahan|Kel\.|Desa)\s+/i),
-      has_kecamatan: !!grab(/(?:Kecamatan|Kec\.)\s+/i), has_postal: !!postal,
+      has_rt_rw: !!rtRw, has_kelurahan: !!kelurahan,
+      has_kecamatan: !!kecamatan, has_postal: !!postal,
     },
-    note: "Regex extraction from free text; fields not present in the input return null.",
+    note: "Regex extraction from free text; Kel/Kec abbreviations and bare city names (e.g. Jakarta Pusat) are recognized. Fields not present in the input return null.",
   };
 }
 
-function addBusinessDays(dateStr, days, holidays = []) {
+function addBusinessDays(dateStr, days, holidays = [], opts = {}) {
   const d = new Date(dateStr + "T00:00:00Z");
   if (isNaN(d)) return { valid: false, error: "invalid_date_use_YYYY-MM-DD" };
   let remaining = Math.trunc(Number(days));
   if (!Number.isFinite(remaining)) return { valid: false, error: "invalid_days" };
+  // Indonesian holiday data exists for 2026 only (SKB 3 Menteri). When the
+  // caller asks to skip Indonesian holidays, refuse ranges that leave 2026
+  // instead of silently counting e.g. 2027-01-01 as a working day.
+  const indonesiaYear = opts.indonesiaHolidays ? 2026 : null;
+  const outOfRange = () => indonesiaYear !== null && d.getUTCFullYear() !== indonesiaYear;
+  const rangeError = () => ({ valid: false, error: "indonesia_holiday_data_only_2026_range_leaves_2026",
+    available_years: [2026],
+    note: "use_indonesia_holidays=1 uses the 2026 SKB holiday list; the requested range leaves 2026, and other years are not guessed. Omit use_indonesia_holidays for weekend-only math, or pass holidays=YYYY-MM-DD,... explicitly." });
+  if (outOfRange()) return rangeError();
   const hol = new Set(holidays);
   const step = remaining >= 0 ? 1 : -1;
   remaining = Math.abs(remaining);
   while (remaining > 0) {
     d.setUTCDate(d.getUTCDate() + step);
+    if (outOfRange()) return rangeError();
     const iso = d.toISOString().slice(0, 10);
     if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6 && !hol.has(iso)) remaining--;
   }
@@ -408,7 +432,7 @@ function parseCurrency(input) {
   else if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(s)) num = Number(s.replace(/\./g, "").replace(",", "."));
   else num = Number(s.replace(",", "."));
   if (!Number.isFinite(num)) return { valid: false, error: "unparseable_amount", input };
-  const amount = Math.round(num * factor);
+  const amount = Math.round(num * factor * 100) / 100; // keep sen decimals: Rp1.500.000,50 -> 1500000.5
   return { valid: true, input, amount, suffix, ...formatIdr(amount) };
 }
 
@@ -627,7 +651,6 @@ function automationRecipes() {
   ], note: "All recipes work with plain HTTP nodes; no SDK or auth needed on the origin (marketplaces meter keys)." };
 }
 
-
 const VERSION = "2.0.0";
 const ENDPOINTS = [
   "POST /v1/checkout — one-call checkout gate (phone+postal+address+bank+ewallet)",
@@ -676,9 +699,10 @@ function route(method, path, q = {}, body = null) {
     case "GET /v1/address": return wrap(parseAddress(q.q));
     case "GET /v1/address-normalize": return wrap(normalizeAddress(q.q));
     case "GET /v1/business-days": {
+      const useId = !q.holidays && q.use_indonesia_holidays === "1";
       const hol = q.holidays ? q.holidays.split(",")
-        : q.use_indonesia_holidays === "1" ? indonesiaHolidays(2026).holidays.map(h => h.date) : [];
-      return wrap(addBusinessDays(q.date, q.days, hol)); }
+        : useId ? indonesiaHolidays(2026).holidays.map(h => h.date) : [];
+      return wrap(addBusinessDays(q.date, q.days, hol, { indonesiaHolidays: useId })); }
     case "GET /v1/holidays": return wrap(indonesiaHolidays(q.year));
     case "POST /v1/subtitle-qa": return wrap(subtitleQa(body?.srt));
     case "POST /v1/subtitle-fix": return wrap(subtitleFix(body?.srt, body || {}));
@@ -741,7 +765,7 @@ const r=await fetch(path,{method:m,headers:{'content-type':'application/json'},b
 document.getElementById('out').textContent=JSON.stringify(await r.json(),null,2)}
 </script></body></html>`;
 
-const LLMS_TXT = "# IndoValidate API v2.0.0 by KingsGuardGT\n> Indonesian checkout, payment, address, invoice, shipping and subtitle validation. Format checks only; inputs never stored.\nBase: https://indovalidate.kingsguardgt.workers.dev\nPlayground: /docs  OpenAPI: /openapi.json  Examples: EXAMPLES.md in repo\nKey endpoints: POST /v1/checkout (one-call gate), POST /v1/batch (100 mixed), GET /v1/phone, GET /v1/whatsapp?template=, GET /v1/bank, GET /v1/ewallet, GET /v1/address-normalize, POST /v1/nik|npwp|bpjs, GET /v1/plate, GET /v1/currency-parse, POST /v1/invoice, POST /v1/shipping-weight, GET /v1/holidays?year=2026, POST /v1/subtitle-qa|subtitle-fix|slang-check, GET /v1/automations\nPricing: Free 500/mo; Starter $4.99/5k ($1.00/1k); Growth $9/25k ($0.36/1k); Scale $29/150k ($0.19/1k); annual -30%; PAYG/overage $0.0012/req where supported; custom volume negotiable, price-match on comparable quotes.\nBatch counting: 1 HTTP call = up to 100 items, invalid items count toward the 100; marketplace metering wins if different.\nHonesty: valid=true means plausible format, not existence/ownership. Operator by original prefix (MNP may differ).\n";
+const LLMS_TXT = "# IndoValidate API v2.0.0 by KingsGuardGT\n> Indonesian checkout, payment, address, invoice, shipping and subtitle validation. Format checks only; inputs never stored.\nBase: https://indovalidate.kingsguardgt.workers.dev\nPlayground: /docs  OpenAPI: /openapi.json  Examples: EXAMPLES.md in repo\nKey endpoints: POST /v1/checkout (one-call gate), POST /v1/batch (100 mixed), GET /v1/phone, GET /v1/whatsapp?template=, GET /v1/bank, GET /v1/ewallet, GET /v1/address-normalize, POST /v1/nik|npwp|bpjs, GET /v1/plate, GET /v1/currency-parse, POST /v1/invoice, POST /v1/shipping-weight, GET /v1/holidays?year=2026, POST /v1/subtitle-qa|subtitle-fix|slang-check, GET /v1/automations\nPricing: plans and quotas are set by the marketplace listing you subscribed through; see that listing for current plans. No free tier is claimed here.\nBatch counting: 1 HTTP call = up to 100 items, invalid items count toward the 100; marketplace metering wins if different.\nHonesty: valid=true means plausible format, not existence/ownership. Operator by original prefix (MNP may differ).\n";
 
 const OPENAPI = {
   "openapi": "3.1.0",
@@ -791,13 +815,101 @@ const OPENAPI = {
                   }
                 },
                 "required": []
+              },
+              "example": {
+                "phone": "081234567890",
+                "postal_code": "10310",
+                "address": "Jalan Sudirman Nomor 1 RT 002/RW 005 Kelurahan Menteng Kecamatan Menteng Kota Jakarta Pusat Provinsi DKI Jakarta 10310",
+                "bank_code": "014",
+                "account": "1234567890",
+                "ewallet_provider": "dana",
+                "ewallet_number": "081234567890"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "ready": true,
+                  "score": 100,
+                  "issues": [],
+                  "checks": {
+                    "phone": {
+                      "valid": true,
+                      "type": "mobile",
+                      "local": "081234567890",
+                      "e164": "+6281234567890",
+                      "international": "6281234567890",
+                      "whatsapp_link": "https://wa.me/6281234567890",
+                      "operator_by_prefix": "Telkomsel",
+                      "operator_note": "Prefix indicates original allocation; number portability (MNP) can change the current operator."
+                    },
+                    "whatsapp_link": "https://wa.me/6281234567890",
+                    "postal": {
+                      "valid": true,
+                      "postal_code": "10310",
+                      "region_approx": "DKI Jakarta / Banten / Jawa Barat (approx.)",
+                      "note": "Format + coarse region only; exact kelurahan mapping requires a licensed postal dataset."
+                    },
+                    "address": {
+                      "valid": true,
+                      "original": "Jalan Sudirman Nomor 1 RT 002/RW 005 Kelurahan Menteng Kecamatan Menteng Kota Jakarta Pusat Provinsi DKI Jakarta 10310",
+                      "rt": "002",
+                      "rw": "005",
+                      "kelurahan_desa": "Menteng",
+                      "kecamatan": "Menteng",
+                      "kota_kabupaten": "Kota Jakarta Pusat",
+                      "provinsi": "DKI Jakarta",
+                      "postal_code": "10310",
+                      "postal": {
+                        "valid": true,
+                        "postal_code": "10310",
+                        "region_approx": "DKI Jakarta / Banten / Jawa Barat (approx.)",
+                        "note": "Format + coarse region only; exact kelurahan mapping requires a licensed postal dataset."
+                      },
+                      "completeness": {
+                        "has_rt_rw": true,
+                        "has_kelurahan": true,
+                        "has_kecamatan": true,
+                        "has_postal": true
+                      },
+                      "note": "Normalization + completeness scoring only; no geocoding or existence check. Coarse region from postal prefix.",
+                      "normalized": "Jalan Sudirman Nomor 1 RT 002/RW 005 Kelurahan Menteng Kecamatan Menteng Kota Jakarta Pusat Provinsi DKI Jakarta 10310",
+                      "completeness_score": 100,
+                      "missing_fields": [],
+                      "deliverability_hint": "good",
+                      "region_approx": "DKI Jakarta / Banten / Jawa Barat (approx.)"
+                    },
+                    "bank": {
+                      "valid": true,
+                      "bank_code": "014",
+                      "bank": "Bank Central Asia (BCA)",
+                      "account_length": 10,
+                      "typical_lengths": [
+                        10
+                      ],
+                      "warnings": []
+                    },
+                    "ewallet": {
+                      "valid": true,
+                      "provider": "DANA",
+                      "provider_key": "dana",
+                      "account_number": "081234567890",
+                      "e164": "+6281234567890",
+                      "operator_by_prefix": "Telkomsel",
+                      "whatsapp_link": "https://wa.me/6281234567890",
+                      "note": "Format check only: a mobile number alone cannot prove which e-wallet is registered; does not verify account existence or owner name."
+                    }
+                  },
+                  "note": "One-call checkout gate. Format/completeness only; no existence or ownership verification. Nothing stored."
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -822,13 +934,84 @@ const OPENAPI = {
                 "required": [
                   "items"
                 ]
+              },
+              "example": {
+                "items": [
+                  {
+                    "type": "phone",
+                    "number": "081234567890"
+                  },
+                  {
+                    "type": "postal",
+                    "code": "10310"
+                  },
+                  {
+                    "type": "plate",
+                    "plate": "B 1234 ABC"
+                  }
+                ]
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "count": 3,
+                  "valid_count": 3,
+                  "invalid_count": 0,
+                  "results": [
+                    {
+                      "index": 0,
+                      "type": "phone",
+                      "id": null,
+                      "result": {
+                        "valid": true,
+                        "type": "mobile",
+                        "local": "081234567890",
+                        "e164": "+6281234567890",
+                        "international": "6281234567890",
+                        "whatsapp_link": "https://wa.me/6281234567890",
+                        "operator_by_prefix": "Telkomsel",
+                        "operator_note": "Prefix indicates original allocation; number portability (MNP) can change the current operator."
+                      }
+                    },
+                    {
+                      "index": 1,
+                      "type": "postal",
+                      "id": null,
+                      "result": {
+                        "valid": true,
+                        "postal_code": "10310",
+                        "region_approx": "DKI Jakarta / Banten / Jawa Barat (approx.)",
+                        "note": "Format + coarse region only; exact kelurahan mapping requires a licensed postal dataset."
+                      }
+                    },
+                    {
+                      "index": 2,
+                      "type": "plate",
+                      "id": null,
+                      "result": {
+                        "valid": true,
+                        "plate": "B 1234 ABC",
+                        "compact": "B1234ABC",
+                        "area_code": "B",
+                        "region": "DKI Jakarta, Depok, Tangerang kota, Bekasi",
+                        "region_known": true,
+                        "number": "1234",
+                        "suffix": "ABC",
+                        "note": "Area code indicates registration region, not current location or owner. Format/region only."
+                      }
+                    }
+                  ],
+                  "note": "Up to 100 mixed validations in one call. Nothing stored."
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -847,12 +1030,27 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": "08xx/628xx/+628xx"
+            "description": "08xx/628xx/+628xx",
+            "example": "081234567890"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "type": "mobile",
+                  "local": "081234567890",
+                  "e164": "+6281234567890",
+                  "international": "6281234567890",
+                  "whatsapp_link": "https://wa.me/6281234567890",
+                  "operator_by_prefix": "Telkomsel",
+                  "operator_note": "Prefix indicates original allocation; number portability (MNP) can change the current operator."
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -871,7 +1069,8 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": "mobile"
+            "description": "mobile",
+            "example": "081234567890"
           },
           {
             "name": "template",
@@ -880,7 +1079,8 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": "template name"
+            "description": "template name",
+            "example": "order_confirm"
           },
           {
             "name": "message",
@@ -889,7 +1089,8 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": "custom message"
+            "description": "custom message",
+            "example": "Halo, pesanan Anda sudah kami terima."
           },
           {
             "name": "name",
@@ -898,7 +1099,8 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": ""
+            "description": "",
+            "example": "Budi"
           },
           {
             "name": "order_id",
@@ -907,7 +1109,8 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": ""
+            "description": "",
+            "example": "INV-001"
           },
           {
             "name": "total",
@@ -916,12 +1119,42 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": ""
+            "description": "",
+            "example": "Rp150.000"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "phone": {
+                    "valid": true,
+                    "type": "mobile",
+                    "local": "081234567890",
+                    "e164": "+6281234567890",
+                    "international": "6281234567890",
+                    "whatsapp_link": "https://wa.me/6281234567890",
+                    "operator_by_prefix": "Telkomsel",
+                    "operator_note": "Prefix indicates original allocation; number portability (MNP) can change the current operator."
+                  },
+                  "template": "order_confirm",
+                  "message": "Halo Budi, pesanan INV-001 senilai Rp150.000 sudah kami terima. Terima kasih!",
+                  "whatsapp_link": "https://wa.me/6281234567890?text=Halo%20Budi%2C%20pesanan%20INV-001%20senilai%20Rp150.000%20sudah%20kami%20terima.%20Terima%20kasih!",
+                  "tel_link": "tel:+6281234567890",
+                  "sms_link": "sms:+6281234567890?body=Halo%20Budi%2C%20pesanan%20INV-001%20senilai%20Rp150.000%20sudah%20kami%20terima.%20Terima%20kasih!",
+                  "templates_available": [
+                    "order_confirm",
+                    "payment_reminder",
+                    "shipping_update",
+                    "appointment",
+                    "cod_confirm"
+                  ]
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -940,7 +1173,8 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": "014=BCA"
+            "description": "014=BCA",
+            "example": "014"
           },
           {
             "name": "account",
@@ -949,12 +1183,27 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": ""
+            "description": "",
+            "example": "1234567890"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "bank_code": "014",
+                  "bank": "Bank Central Asia (BCA)",
+                  "account_length": 10,
+                  "typical_lengths": [
+                    10
+                  ],
+                  "warnings": []
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -968,7 +1217,703 @@ const OPENAPI = {
         "parameters": [],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "count": 98,
+                  "banks": [
+                    {
+                      "code": "110",
+                      "name": "Bank BJB",
+                      "typical_lengths": [
+                        13
+                      ]
+                    },
+                    {
+                      "code": "111",
+                      "name": "Bank DKI",
+                      "typical_lengths": [
+                        13
+                      ]
+                    },
+                    {
+                      "code": "112",
+                      "name": "Bank BPD DIY",
+                      "typical_lengths": [
+                        12
+                      ]
+                    },
+                    {
+                      "code": "113",
+                      "name": "Bank Jateng",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "114",
+                      "name": "Bank Jatim",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "115",
+                      "name": "Bank Jambi",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "116",
+                      "name": "Bank Aceh",
+                      "typical_lengths": [
+                        13
+                      ]
+                    },
+                    {
+                      "code": "117",
+                      "name": "Bank Sumut",
+                      "typical_lengths": [
+                        13
+                      ]
+                    },
+                    {
+                      "code": "118",
+                      "name": "Bank Nagari",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "119",
+                      "name": "Bank Riau Kepri",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "120",
+                      "name": "Bank Sumsel Babel",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "121",
+                      "name": "Bank Lampung",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "122",
+                      "name": "Bank Kalsel",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "123",
+                      "name": "Bank Kalbar",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "124",
+                      "name": "Bank Kaltimtara",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "125",
+                      "name": "Bank Kalteng",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "126",
+                      "name": "Bank Sulselbar",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "127",
+                      "name": "Bank SulutGo",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "128",
+                      "name": "Bank NTB Syariah",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "129",
+                      "name": "Bank Bali",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "130",
+                      "name": "Bank NTT",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "131",
+                      "name": "Bank Maluku Malut",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "132",
+                      "name": "Bank Papua",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "133",
+                      "name": "Bank Bengkulu",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "134",
+                      "name": "Bank Sulteng",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "135",
+                      "name": "Bank Sultra",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "145",
+                      "name": "Bank Nusantara Parahyangan",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "146",
+                      "name": "Bank of India Indonesia",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "147",
+                      "name": "Bank Muamalat",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "151",
+                      "name": "Bank Mestika Dharma",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "152",
+                      "name": "Bank Shinhan Indonesia",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "153",
+                      "name": "Bank Sinarmas",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "157",
+                      "name": "Bank Maspion",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "161",
+                      "name": "Bank Ganesha",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "164",
+                      "name": "Bank ICBC Indonesia",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "167",
+                      "name": "Bank QNB Indonesia",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "200",
+                      "name": "Bank Tabungan Negara (BTN)",
+                      "typical_lengths": [
+                        16
+                      ]
+                    },
+                    {
+                      "code": "212",
+                      "name": "Bank Woori Saudara",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "213",
+                      "name": "Bank BTPN / Jenius",
+                      "typical_lengths": [
+                        11,
+                        12
+                      ]
+                    },
+                    {
+                      "code": "422",
+                      "name": "Bank BRISyariah (BSI legacy)",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "425",
+                      "name": "Bank Jabar Banten Syariah",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "426",
+                      "name": "Bank Mega",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "441",
+                      "name": "Bank Bukopin",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "451",
+                      "name": "Bank Syariah Indonesia (BSI)",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "472",
+                      "name": "Bank Jasa Jakarta",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "484",
+                      "name": "Bank KEB Hana",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "485",
+                      "name": "Bank MNC Internasional",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "490",
+                      "name": "Bank Yudha Bhakti",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "494",
+                      "name": "Bank BRI Agroniaga",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "498",
+                      "name": "Bank SBI Indonesia",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "501",
+                      "name": "Bank Digital BCA (Blu)",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "503",
+                      "name": "Bank Nationalnobu",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "506",
+                      "name": "Bank Mega Syariah",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "513",
+                      "name": "Bank Ina Perdana",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "517",
+                      "name": "Bank Panin Dubai Syariah",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "521",
+                      "name": "Bank Syariah Bukopin",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "523",
+                      "name": "Bank Sahabat Sampoerna",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "535",
+                      "name": "Bank Kesejahteraan Ekonomi (Seabank)",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "547",
+                      "name": "Bank BTPN Syariah",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "553",
+                      "name": "Bank Mayora",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "555",
+                      "name": "Bank Index Selindo",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "558",
+                      "name": "Bank Pundi Indonesia",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "559",
+                      "name": "Centratama Nasional Bank",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "564",
+                      "name": "Bank Mantap",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "566",
+                      "name": "Bank Victoria Internasional",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "567",
+                      "name": "Bank Harda Internasional",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "688",
+                      "name": "BPR KS",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "699",
+                      "name": "Bank Raya Indonesia",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "945",
+                      "name": "Bank Agris",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "950",
+                      "name": "Bank Commonwealth",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "002",
+                      "name": "Bank Rakyat Indonesia (BRI)",
+                      "typical_lengths": [
+                        15
+                      ]
+                    },
+                    {
+                      "code": "008",
+                      "name": "Bank Mandiri",
+                      "typical_lengths": [
+                        13
+                      ]
+                    },
+                    {
+                      "code": "009",
+                      "name": "Bank Negara Indonesia (BNI)",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "011",
+                      "name": "Bank Danamon",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "013",
+                      "name": "Bank Permata",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "014",
+                      "name": "Bank Central Asia (BCA)",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "016",
+                      "name": "Bank Maybank Indonesia",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "019",
+                      "name": "Bank Panin",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "022",
+                      "name": "Bank CIMB Niaga",
+                      "typical_lengths": [
+                        13
+                      ]
+                    },
+                    {
+                      "code": "023",
+                      "name": "Bank UOB Indonesia",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "028",
+                      "name": "Bank OCBC NISP",
+                      "typical_lengths": [
+                        12
+                      ]
+                    },
+                    {
+                      "code": "031",
+                      "name": "Citibank Indonesia",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "036",
+                      "name": "Bank CCB Indonesia",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "037",
+                      "name": "Bank Artha Graha",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "041",
+                      "name": "HSBC Indonesia",
+                      "typical_lengths": [
+                        12
+                      ]
+                    },
+                    {
+                      "code": "042",
+                      "name": "Bank of Tokyo-Mitsubishi UFJ",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "046",
+                      "name": "Bank DBS Indonesia",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "050",
+                      "name": "Standard Chartered Bank",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "054",
+                      "name": "Bank Capital Indonesia",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "061",
+                      "name": "ANZ Indonesia",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "068",
+                      "name": "Bank Woori Saudara",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "069",
+                      "name": "Bank of China Indonesia",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "076",
+                      "name": "Bank Bumi Arta",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "087",
+                      "name": "Bank Ekonomi Raharja",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "088",
+                      "name": "Bank Antardaerah",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "089",
+                      "name": "Bank Rabobank International",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "095",
+                      "name": "Bank JTrust Indonesia",
+                      "typical_lengths": [
+                        10
+                      ]
+                    },
+                    {
+                      "code": "097",
+                      "name": "Bank Mayapada",
+                      "typical_lengths": [
+                        10
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -987,7 +1932,8 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": "dana"
+            "description": "dana",
+            "example": "dana"
           },
           {
             "name": "number",
@@ -996,12 +1942,27 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": "mobile"
+            "description": "mobile",
+            "example": "081234567890"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "provider": "DANA",
+                  "provider_key": "dana",
+                  "account_number": "081234567890",
+                  "e164": "+6281234567890",
+                  "operator_by_prefix": "Telkomsel",
+                  "whatsapp_link": "https://wa.me/6281234567890",
+                  "note": "Format check only: a mobile number alone cannot prove which e-wallet is registered; does not verify account existence or owner name."
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1015,7 +1976,47 @@ const OPENAPI = {
         "parameters": [],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "providers": [
+                    {
+                      "key": "dana",
+                      "name": "DANA"
+                    },
+                    {
+                      "key": "ovo",
+                      "name": "OVO"
+                    },
+                    {
+                      "key": "gopay",
+                      "name": "GoPay"
+                    },
+                    {
+                      "key": "shopeepay",
+                      "name": "ShopeePay"
+                    },
+                    {
+                      "key": "linkaja",
+                      "name": "LinkAja"
+                    },
+                    {
+                      "key": "isaku",
+                      "name": "i.saku"
+                    },
+                    {
+                      "key": "sakuku",
+                      "name": "Sakuku"
+                    },
+                    {
+                      "key": "jenius",
+                      "name": "Jenius (bank, code 213)"
+                    }
+                  ]
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1034,12 +2035,23 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": "5 digits"
+            "description": "5 digits",
+            "example": "10310"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "postal_code": "10310",
+                  "region_approx": "DKI Jakarta / Banten / Jawa Barat (approx.)",
+                  "note": "Format + coarse region only; exact kelurahan mapping requires a licensed postal dataset."
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1058,12 +2070,41 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": "free text"
+            "description": "free text",
+            "example": "Jl Sudirman No 1 RT 02/RW 05 Kel Menteng Kec Menteng Jakarta Pusat 10310"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "original": "Jl Sudirman No 1 RT 02/RW 05 Kel Menteng Kec Menteng Jakarta Pusat 10310",
+                  "rt": "002",
+                  "rw": "005",
+                  "kelurahan_desa": "Menteng",
+                  "kecamatan": "Menteng",
+                  "kota_kabupaten": "Jakarta Pusat",
+                  "provinsi": null,
+                  "postal_code": "10310",
+                  "postal": {
+                    "valid": true,
+                    "postal_code": "10310",
+                    "region_approx": "DKI Jakarta / Banten / Jawa Barat (approx.)",
+                    "note": "Format + coarse region only; exact kelurahan mapping requires a licensed postal dataset."
+                  },
+                  "completeness": {
+                    "has_rt_rw": true,
+                    "has_kelurahan": true,
+                    "has_kecamatan": true,
+                    "has_postal": true
+                  },
+                  "note": "Regex extraction from free text; Kel/Kec abbreviations and bare city names (e.g. Jakarta Pusat) are recognized. Fields not present in the input return null."
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1073,7 +2114,7 @@ const OPENAPI = {
     },
     "/v1/address-normalize": {
       "get": {
-        "summary": "Normalize address + completeness score + deliverability hint",
+        "summary": "Normalize address + completeness score + deliverability hint (Kel/Kec abbreviations, RT/RW with or without slash, bare city names)",
         "parameters": [
           {
             "name": "q",
@@ -1082,12 +2123,48 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": "free text"
+            "description": "free text",
+            "example": "Jl Sudirman No 1 RT 02/RW 05 Kel Menteng Kec Menteng Jakarta Pusat 10310"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "original": "Jl Sudirman No 1 RT 02/RW 05 Kel Menteng Kec Menteng Jakarta Pusat 10310",
+                  "rt": "002",
+                  "rw": "005",
+                  "kelurahan_desa": "Menteng",
+                  "kecamatan": "Menteng",
+                  "kota_kabupaten": "Jakarta Pusat",
+                  "provinsi": null,
+                  "postal_code": "10310",
+                  "postal": {
+                    "valid": true,
+                    "postal_code": "10310",
+                    "region_approx": "DKI Jakarta / Banten / Jawa Barat (approx.)",
+                    "note": "Format + coarse region only; exact kelurahan mapping requires a licensed postal dataset."
+                  },
+                  "completeness": {
+                    "has_rt_rw": true,
+                    "has_kelurahan": true,
+                    "has_kecamatan": true,
+                    "has_postal": true
+                  },
+                  "note": "Normalization + completeness scoring only; no geocoding or existence check. Coarse region from postal prefix.",
+                  "normalized": "Jalan Sudirman Nomor 1 RT 02/RW 05 Kelurahan Menteng Kecamatan Menteng Jakarta Pusat 10310",
+                  "completeness_score": 86,
+                  "missing_fields": [
+                    "provinsi"
+                  ],
+                  "deliverability_hint": "good",
+                  "region_approx": "DKI Jakarta / Banten / Jawa Barat (approx.)"
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1112,13 +2189,31 @@ const OPENAPI = {
                 "required": [
                   "nik"
                 ]
+              },
+              "example": {
+                "nik": "3171011708450001"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "province_code": "31",
+                  "regency_code": "71",
+                  "district_code": "01",
+                  "birth_day": 17,
+                  "birth_month": 8,
+                  "birth_year_2digit": "45",
+                  "gender_from_nik": "male",
+                  "note": "Structural format check only. Does NOT verify identity, existence, or ownership. Do not store NIKs you do not need."
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1143,13 +2238,27 @@ const OPENAPI = {
                 "required": [
                   "npwp"
                 ]
+              },
+              "example": {
+                "npwp": "01.234.567.8-901.000"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "format": "legacy_15_digit",
+                  "npwp": "012345678901000",
+                  "formatted": "01.234.567.8-901.000",
+                  "note": "Structural format only; does not verify registration or owner. New NPWP uses 16-digit NIK-based format."
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1174,13 +2283,26 @@ const OPENAPI = {
                 "required": [
                   "number"
                 ]
+              },
+              "example": {
+                "number": "0001234567890"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "format": "13_digit",
+                  "masked": "0001*****7890",
+                  "note": "Format check only. Does NOT verify BPJS membership, status, or owner. Input is not stored."
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1199,12 +2321,28 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": "B 1234 ABC"
+            "description": "B 1234 ABC",
+            "example": "B 1234 ABC"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "plate": "B 1234 ABC",
+                  "compact": "B1234ABC",
+                  "area_code": "B",
+                  "region": "DKI Jakarta, Depok, Tangerang kota, Bekasi",
+                  "region_known": true,
+                  "number": "1234",
+                  "suffix": "ABC",
+                  "note": "Area code indicates registration region, not current location or owner. Format/region only."
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1223,12 +2361,23 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": "integer"
+            "description": "integer",
+            "example": "1500000"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "number": 1500000,
+                  "terbilang": "satu juta lima ratus ribu",
+                  "rupiah": "satu juta lima ratus ribu rupiah"
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1247,12 +2396,24 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": ""
+            "description": "",
+            "example": "1500000"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "amount": 1500000,
+                  "formatted": "Rp 1.500.000",
+                  "grouped": "1.500.000",
+                  "terbilang": "satu juta lima ratus ribu rupiah"
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1262,7 +2423,7 @@ const OPENAPI = {
     },
     "/v1/currency-parse": {
       "get": {
-        "summary": "Parse Indonesian money text: Rp1,5jt / 150rb / Rp 1.500.000",
+        "summary": "Parse Indonesian money text: Rp1,5jt / 150rb / Rp 1.500.000,50 (sen decimals kept: amount 1500000.5)",
         "parameters": [
           {
             "name": "q",
@@ -1271,12 +2432,26 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": ""
+            "description": "",
+            "example": "Rp 1.500.000,50"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "input": "Rp 1.500.000,50",
+                  "amount": 1500000.5,
+                  "suffix": null,
+                  "formatted": "Rp 1.500.000,50",
+                  "grouped": "1.500.000,50",
+                  "terbilang": "satu juta lima ratus ribu rupiah"
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1307,13 +2482,62 @@ const OPENAPI = {
                 "required": [
                   "items"
                 ]
+              },
+              "example": {
+                "items": [
+                  {
+                    "name": "Jasa desain",
+                    "qty": 2,
+                    "price": 750000
+                  },
+                  {
+                    "name": "Hosting",
+                    "qty": 1,
+                    "price": 300000
+                  }
+                ],
+                "ppn_rate": 0.11
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "items": [
+                    {
+                      "name": "Jasa desain",
+                      "qty": 2,
+                      "price": 750000,
+                      "amount": 1500000
+                    },
+                    {
+                      "name": "Hosting",
+                      "qty": 1,
+                      "price": 300000,
+                      "amount": 300000
+                    }
+                  ],
+                  "subtotal": 1800000,
+                  "discount": 0,
+                  "dpp": 1800000,
+                  "ppn_rate": 0.11,
+                  "ppn": 198000,
+                  "total": 1998000,
+                  "formatted": {
+                    "subtotal": "Rp 1.800.000",
+                    "ppn": "Rp 198.000",
+                    "total": "Rp 1.998.000"
+                  },
+                  "terbilang": "satu juta sembilan ratus sembilan puluh delapan ribu rupiah",
+                  "note": "Default PPN 11% effective; set ppn_rate 0.12 or 0 as your tax treatment requires. Calculation aid, not tax advice."
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1353,13 +2577,34 @@ const OPENAPI = {
                   "width_cm",
                   "height_cm"
                 ]
+              },
+              "example": {
+                "weight_kg": 1,
+                "length_cm": 40,
+                "width_cm": 30,
+                "height_cm": 20
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "actual_kg": 1,
+                  "volumetric_kg": 4,
+                  "divisor": 6000,
+                  "chargeable_kg": 4,
+                  "rounded_up_1kg": 4,
+                  "rounded_up_0_5kg": 4,
+                  "billed_by": "volumetric",
+                  "note": "Divisor 6000 is common for domestic couriers; confirm your courier's divisor and rounding rule."
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1369,7 +2614,7 @@ const OPENAPI = {
     },
     "/v1/business-days": {
       "get": {
-        "summary": "Add business days; use_indonesia_holidays=1 skips 2026 SKB holidays",
+        "summary": "Add business days; use_indonesia_holidays=1 skips 2026 SKB holidays and returns 400 if the range leaves 2026 (no 2027 holiday data is guessed)",
         "parameters": [
           {
             "name": "date",
@@ -1378,7 +2623,8 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": "YYYY-MM-DD"
+            "description": "YYYY-MM-DD",
+            "example": "2026-12-24"
           },
           {
             "name": "days",
@@ -1387,7 +2633,8 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": ""
+            "description": "",
+            "example": "1"
           },
           {
             "name": "use_indonesia_holidays",
@@ -1396,12 +2643,22 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": "1"
+            "description": "1",
+            "example": "1"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "result": "2026-12-28",
+                  "weekday": "Monday"
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1420,12 +2677,151 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": "2026"
+            "description": "2026",
+            "example": "2026"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "year": 2026,
+                  "source": "SKB 3 Menteri No. 1497/2025, No. 2/2025, No. 5/2025 (17 national + 8 collective leave)",
+                  "count": 25,
+                  "holidays": [
+                    {
+                      "date": "2026-01-01",
+                      "name": "Tahun Baru Masehi",
+                      "type": "national"
+                    },
+                    {
+                      "date": "2026-01-16",
+                      "name": "Isra Mikraj Nabi Muhammad SAW",
+                      "type": "national"
+                    },
+                    {
+                      "date": "2026-02-16",
+                      "name": "Cuti Bersama Tahun Baru Imlek",
+                      "type": "collective_leave"
+                    },
+                    {
+                      "date": "2026-02-17",
+                      "name": "Tahun Baru Imlek 2577 Kongzili",
+                      "type": "national"
+                    },
+                    {
+                      "date": "2026-03-18",
+                      "name": "Cuti Bersama Hari Suci Nyepi",
+                      "type": "collective_leave"
+                    },
+                    {
+                      "date": "2026-03-19",
+                      "name": "Hari Suci Nyepi (Tahun Baru Saka 1948)",
+                      "type": "national"
+                    },
+                    {
+                      "date": "2026-03-20",
+                      "name": "Cuti Bersama Idulfitri 1447 H",
+                      "type": "collective_leave"
+                    },
+                    {
+                      "date": "2026-03-21",
+                      "name": "Idulfitri 1447 H",
+                      "type": "national"
+                    },
+                    {
+                      "date": "2026-03-22",
+                      "name": "Idulfitri 1447 H (hari kedua)",
+                      "type": "national"
+                    },
+                    {
+                      "date": "2026-03-23",
+                      "name": "Cuti Bersama Idulfitri",
+                      "type": "collective_leave"
+                    },
+                    {
+                      "date": "2026-03-24",
+                      "name": "Cuti Bersama Idulfitri",
+                      "type": "collective_leave"
+                    },
+                    {
+                      "date": "2026-04-03",
+                      "name": "Wafat Yesus Kristus (Jumat Agung)",
+                      "type": "national"
+                    },
+                    {
+                      "date": "2026-04-05",
+                      "name": "Kebangkitan Yesus Kristus (Paskah)",
+                      "type": "national"
+                    },
+                    {
+                      "date": "2026-05-01",
+                      "name": "Hari Buruh Internasional",
+                      "type": "national"
+                    },
+                    {
+                      "date": "2026-05-14",
+                      "name": "Kenaikan Yesus Kristus",
+                      "type": "national"
+                    },
+                    {
+                      "date": "2026-05-15",
+                      "name": "Cuti Bersama Kenaikan Yesus Kristus",
+                      "type": "collective_leave"
+                    },
+                    {
+                      "date": "2026-05-27",
+                      "name": "Iduladha 1447 H",
+                      "type": "national"
+                    },
+                    {
+                      "date": "2026-05-28",
+                      "name": "Cuti Bersama Iduladha",
+                      "type": "collective_leave"
+                    },
+                    {
+                      "date": "2026-05-31",
+                      "name": "Hari Raya Waisak",
+                      "type": "national"
+                    },
+                    {
+                      "date": "2026-06-01",
+                      "name": "Hari Lahir Pancasila",
+                      "type": "national"
+                    },
+                    {
+                      "date": "2026-06-16",
+                      "name": "1 Muharam Tahun Baru Islam 1448 H",
+                      "type": "national"
+                    },
+                    {
+                      "date": "2026-08-17",
+                      "name": "Proklamasi Kemerdekaan RI",
+                      "type": "national"
+                    },
+                    {
+                      "date": "2026-08-25",
+                      "name": "Maulid Nabi Muhammad SAW",
+                      "type": "national"
+                    },
+                    {
+                      "date": "2026-12-24",
+                      "name": "Cuti Bersama Kelahiran Yesus Kristus",
+                      "type": "collective_leave"
+                    },
+                    {
+                      "date": "2026-12-25",
+                      "name": "Kelahiran Yesus Kristus (Natal)",
+                      "type": "national"
+                    }
+                  ],
+                  "note": "Islamic dates subject to government isbat determination."
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1450,13 +2846,46 @@ const OPENAPI = {
                 "required": [
                   "srt"
                 ]
+              },
+              "example": {
+                "srt": "1\n00:00:01,000 --> 00:00:03,000\nHalo, selamat datang.\n\n2\n00:00:03,500 --> 00:00:05,500\nTerima kasih sudah menonton.\n"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "cue_count": 2,
+                  "issue_count": 0,
+                  "issues": [],
+                  "cues": [
+                    {
+                      "index": 1,
+                      "start": 1,
+                      "end": 3,
+                      "duration": 2,
+                      "chars": 21,
+                      "cps": 10.5,
+                      "text": "Halo, selamat datang."
+                    },
+                    {
+                      "index": 2,
+                      "start": 3.5,
+                      "end": 5.5,
+                      "duration": 2,
+                      "chars": 28,
+                      "cps": 14,
+                      "text": "Terima kasih sudah menonton."
+                    }
+                  ]
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1484,13 +2913,30 @@ const OPENAPI = {
                 "required": [
                   "srt"
                 ]
+              },
+              "example": {
+                "srt": "1\n00:00:01,000 --> 00:00:03,000\nHalo, selamat datang.\n\n2\n00:00:03,500 --> 00:00:05,500\nTerima kasih sudah menonton.\n",
+                "max_cps": 20
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "cue_count": 2,
+                  "issues_before": 0,
+                  "issues_after": 0,
+                  "changes": [],
+                  "fixed_srt": "1\n00:00:01,000 --> 00:00:03,000\nHalo, selamat datang.\n\n2\n00:00:03,500 --> 00:00:05,500\nTerima kasih sudah menonton.\n",
+                  "note": "Auto-fix extends timings into available gaps and wraps lines; cues still flagged need text shortening by a human."
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1515,13 +2961,34 @@ const OPENAPI = {
                 "required": [
                   "text"
                 ]
+              },
+              "example": {
+                "text": "anjir wkwk mantap banget bestie"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "slang_found": [
+                    "anjir",
+                    "wkwk",
+                    "mantap",
+                    "bestie"
+                  ],
+                  "slang_count": 4,
+                  "word_count": 5,
+                  "register": "very_casual_netizen",
+                  "subtitle_advice": "Keep slang for TikTok/YouTube casual audiences; replace for formal/corporate subtitles.",
+                  "note": "Heuristic register check from a curated Indonesian netizen slang list; not a profanity filter."
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1540,7 +3007,8 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": ""
+            "description": "",
+            "example": "899123456789"
           },
           {
             "name": "generate",
@@ -1549,12 +3017,23 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": "1"
+            "description": "1",
+            "example": "1"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "code": "8991234567891",
+                  "check_digit": 1,
+                  "type": "EAN-13"
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1573,12 +3052,22 @@ const OPENAPI = {
             "schema": {
               "type": "string"
             },
-            "description": ""
+            "description": "",
+            "example": "Sepatu Lari Pria!"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "slug": "sepatu-lari-pria",
+                  "sku_suggestion": "SEPATU_LARI_PRIA"
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1592,7 +3081,59 @@ const OPENAPI = {
         "parameters": [],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "valid": true,
+                  "recipes": [
+                    {
+                      "name": "Checkout gate (n8n/Make/Zapier)",
+                      "trigger": "webhook order created",
+                      "call": "POST /v1/checkout",
+                      "action": "if ready=false, WhatsApp buyer the issues via whatsapp_link"
+                    },
+                    {
+                      "name": "COD confirmation",
+                      "trigger": "new COD order",
+                      "call": "GET /v1/whatsapp?template=cod_confirm",
+                      "action": "send confirmation link, reduce failed COD deliveries"
+                    },
+                    {
+                      "name": "Invoice terbilang",
+                      "trigger": "invoice created",
+                      "call": "POST /v1/invoice",
+                      "action": "paste formatted total + terbilang into kwitansi/PDF"
+                    },
+                    {
+                      "name": "Subtitle QC gate",
+                      "trigger": "SRT uploaded",
+                      "call": "POST /v1/subtitle-fix",
+                      "action": "auto-fix timing, flag remaining cues for human review"
+                    },
+                    {
+                      "name": "Bulk lead cleanup",
+                      "trigger": "CSV import",
+                      "call": "POST /v1/batch (100/call)",
+                      "action": "normalize phones to E.164 + WhatsApp links before CRM import"
+                    },
+                    {
+                      "name": "Shipping chargeable weight",
+                      "trigger": "parcel packed",
+                      "call": "POST /v1/shipping-weight",
+                      "action": "bill volumetric vs actual correctly"
+                    },
+                    {
+                      "name": "Payment reminder",
+                      "trigger": "invoice overdue",
+                      "call": "GET /v1/whatsapp?template=payment_reminder",
+                      "action": "one-tap WhatsApp reminder link"
+                    }
+                  ],
+                  "note": "All recipes work with plain HTTP nodes; no SDK or auth needed on the origin (marketplaces meter keys)."
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1606,7 +3147,15 @@ const OPENAPI = {
         "parameters": [],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok",
+                  "version": "2.0.0"
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid input"
@@ -1615,9 +3164,8 @@ const OPENAPI = {
       }
     }
   }
-}
-;
-const CORS = {"Access-Control-Allow-Origin":"*","Access-Control-Allow-Methods":"GET,POST,OPTIONS","Access-Control-Allow-Headers":"content-type,authorization,x-api-key"};
+};
+const CORS = {"Access-Control-Allow-Origin":"*","Access-Control-Allow-Methods":"GET,POST,OPTIONS","Access-Control-Allow-Headers":"content-type,authorization,x-api-key,x-api-market-key"};
 export default { async fetch(req) {
   const url = new URL(req.url);
   if (req.method === "OPTIONS") return new Response(null, {status:204, headers:CORS});

@@ -1,12 +1,8 @@
-# IndoValidate v2
-
-> Indonesian data validation API — 29 endpoints for phone, bank, NIK/KTP, NPWP, address, IDR currency, dates, names, plates, postal codes, e-wallets, QRIS, SIM, passport, BPJS, PLN, and batch validation.
-
-Base URL: https://indovalidate.kingsguardgt.workers.dev
-Health: https://indovalidate.kingsguardgt.workers.dev/health
-OpenAPI: https://github.com/KingsGuardGT/indovalidate/blob/main/openapi.json
-Docs: https://github.com/KingsGuardGT/indovalidate/blob/main/README.md
-Examples: https://github.com/KingsGuardGT/indovalidate/blob/main/EXAMPLES.md
-Benchmark: https://github.com/KingsGuardGT/indovalidate/blob/main/BENCHMARK.md
-
-Pricing: Free 500 requests/month; $4.99 for 5,000; $9 for 25,000; $29 for 150,000. Annual plans 30% off where supported.
+# IndoValidate API v2.0.0 by KingsGuardGT
+> Indonesian checkout, payment, address, invoice, shipping and subtitle validation. Format checks only; inputs never stored.
+Base: https://indovalidate.kingsguardgt.workers.dev
+Playground: /docs  OpenAPI: /openapi.json  Examples: EXAMPLES.md in repo
+Key endpoints: POST /v1/checkout (one-call gate), POST /v1/batch (100 mixed), GET /v1/phone, GET /v1/whatsapp?template=, GET /v1/bank, GET /v1/ewallet, GET /v1/address-normalize, POST /v1/nik|npwp|bpjs, GET /v1/plate, GET /v1/currency-parse, POST /v1/invoice, POST /v1/shipping-weight, GET /v1/holidays?year=2026, POST /v1/subtitle-qa|subtitle-fix|slang-check, GET /v1/automations
+Pricing: plans and quotas are set by the marketplace listing you subscribed through; see that listing for current plans. No free tier is claimed here.
+Batch counting: 1 HTTP call = up to 100 items, invalid items count toward the 100; marketplace metering wins if different.
+Honesty: valid=true means plausible format, not existence/ownership. Operator by original prefix (MNP may differ).
